@@ -17,7 +17,7 @@ jobs:
           cache: maven
       - uses: actions/checkout@v4
         with:
-          repository: lupa-dev/lupa-protocol
+          repository: uselupa/lupa-protocol
           path: .deps/lupa-protocol
       - name: Install lupa-protocol
         run: mvn -B -q -f .deps/lupa-protocol/pom.xml install -DskipTests
