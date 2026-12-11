@@ -163,7 +163,16 @@ final class Masking {
             xml.appendTail(out);
             text = out.toString();
         }
-        return scrub(text);
+        return scrub(personal(text));
+    }
+
+    private static final java.util.regex.Pattern IBAN = java.util.regex.Pattern.compile("\\b[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\\b");
+    private static final java.util.regex.Pattern PHONE = java.util.regex.Pattern.compile("(?<![\\w.])\\+?[0-9][0-9 ()./-]{7,17}[0-9](?![\\w])");
+
+    /** Personal data that sits inside text values, whatever the field is called: addresses, phone numbers, IBANs, tokens. */
+    static String personal(String text) {
+        String hidden = IBAN.matcher(EMAIL.matcher(text).replaceAll(MASK)).replaceAll(MASK);
+        return PHONE.matcher(hidden).replaceAll(MASK);
     }
 
     /** True if a variable or field with this name must not be shown. */

@@ -66,9 +66,21 @@ public final class RequestHook {
         List<Object> frames;
         List<Object> logs;
         List<Object> calls;
+        Trace.Run trace;
     }
 
     private static final int MAX_CALLS = 100;
+
+    /** The first frame of the application's own code on this thread's stack: where the call was made from. */
+    private static String site() {
+        for (StackTraceElement frame : new Throwable().getStackTrace()) {
+            String name = frame.getClassName();
+            if (AutoErrors.application(name) && frame.getLineNumber() > 0) {
+                return name.substring(name.lastIndexOf('.') + 1) + "." + frame.getMethodName() + ":" + frame.getLineNumber();
+            }
+        }
+        return null;
+    }
 
     /** A call the application made to its database while serving the request on this thread. */
     static void call(String kind, String sql, long millis, long rows, String error) {
@@ -87,11 +99,16 @@ public final class RequestHook {
             line.put("kind", kind);
             line.put("sql", sql == null ? "" : Masking.scrub(clip(sql, 500)));
             line.put("ms", millis);
+            line.put("at", Math.max(0, (System.nanoTime() - active.startNanos) / 1_000_000 - millis));
             if (rows >= 0) {
                 line.put("rows", rows);
             }
             if (error != null) {
                 line.put("error", Masking.scrub(clip(error, 200)));
+            }
+            String site = site();
+            if (site != null) {
+                line.put("site", site);
             }
             active.calls.add(line);
         } catch (Throwable ignored) {
@@ -129,6 +146,7 @@ public final class RequestHook {
                     active.path = Masking.scrub(clip(text(access.uri, request), 500));
                     active.query = maskQuery(text(access.query, request));
                     active.headers = headers(access, request);
+                    active.trace = Trace.claim(active.method, active.path);
                 }
             }
             ACTIVE.set(active);
@@ -192,6 +210,10 @@ public final class RequestHook {
             line.put("level", clip(level, 10));
             line.put("logger", clip(logger == null ? "" : logger, 200));
             line.put("text", Masking.scrub(clip(text == null ? "" : text, 500)));
+            String site = site();
+            if (site != null) {
+                line.put("site", site);
+            }
             active.logs.add(line);
         } catch (Throwable ignored) {
             // logging must go on
@@ -264,6 +286,10 @@ public final class RequestHook {
             }
             if (active.calls != null && !active.calls.isEmpty()) {
                 record.put("calls", active.calls);
+            }
+            Map<String, Object> traced = Trace.finish(active.trace);
+            if (traced != null) {
+                record.put("trace", traced);
             }
             if (failure != null) {
                 AutoErrors.watch(failure);
@@ -500,7 +526,7 @@ public final class RequestHook {
         return text.toString();
     }
 
-    private static String clip(String text, int max) {
+    static String clip(String text, int max) {
         return text.length() <= max ? text : text.substring(0, max) + "...";
     }
 }

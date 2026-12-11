@@ -214,6 +214,7 @@ final class ServerLink implements Runnable {
         if (response.get("perMinute") instanceof Number) {
             RequestHook.perMinute = Math.max(1, ((Number) response.get("perMinute")).intValue());
         }
+        Trace.apply(response.get("trace"));
         if (response.get("capture") instanceof Boolean) {
             RequestHook.collecting = (Boolean) response.get("capture");
         }

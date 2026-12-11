@@ -64,4 +64,24 @@ public final class ProbeRegistry {
         probes.put(id, probe);
         return probe;
     }
+
+    /** A trace of every method call in a class, for one request. */
+    public Probe createTraceTree(String className, long ttlSeconds) {
+        String id = "trace-" + sequence.incrementAndGet();
+        Probe probe = new Probe(id, Probe.Kind.TRACE, className, 0, List.of(), null, Integer.MAX_VALUE, 1000, ttlSeconds);
+        probe.internal = true;
+        probes.put(id, probe);
+        return probe;
+    }
+
+    /** A trace of every line of a block, with the variables, for one request. */
+    public Probe createTraceLines(String className, int from, int to, long ttlSeconds) {
+        String id = "trace-" + sequence.incrementAndGet();
+        Probe probe = new Probe(id, Probe.Kind.LINE, className, from, List.of(), null, Integer.MAX_VALUE, 1_000_000, ttlSeconds);
+        probe.endLine = to;
+        probe.internal = true;
+        probe.trace = true;
+        probes.put(id, probe);
+        return probe;
+    }
 }

@@ -133,6 +133,7 @@ public final class LupaAgent {
         // The requests the application serves are kept by the server it joins, so watching them starts here.
         RequestTransformer.install(instrumentationInUse);
         JdbcTransformer.install(instrumentationInUse);
+        HttpTransformer.install(instrumentationInUse);
         Thread link = new Thread(new ServerLink(probes, server, app, key), "lupa-server-link");
         link.setDaemon(true);
         link.start();

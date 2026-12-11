@@ -63,9 +63,14 @@ final class ProbeTransformer implements ClassFileTransformer {
 
             boolean changed = false;
             boolean watched = false;
+            boolean traced = false;
             for (Probe probe : probes) {
                 if (probe.kind == Probe.Kind.EXCEPTION) {
                     watched = true;
+                    continue;
+                }
+                if (probe.kind == Probe.Kind.TRACE) {
+                    traced = true;
                     continue;
                 }
                 if (probe.endLine > probe.line) {
@@ -116,12 +121,27 @@ final class ProbeTransformer implements ClassFileTransformer {
                 }
                 changed |= wrapped > 0;
             }
+            int timed = 0;
+            if (traced) {
+                inlineSubroutines(classNode);
+                for (MethodNode method : classNode.methods) {
+                    if (traceWrap(classNode.name.replace('/', '.'), method)) {
+                        timed++;
+                    }
+                }
+                for (Probe probe : probes) {
+                    if (probe.kind == Probe.Kind.TRACE) {
+                        probe.status(timed > 0 ? Probe.Status.ACTIVE : Probe.Status.FAILED, timed > 0 ? "tracing " + timed + " methods" : "no methods to trace");
+                    }
+                }
+                changed |= timed > 0;
+            }
             if (!changed) {
                 return null;
             }
             // Line probes add no branches, so the existing frames stay valid. The exception handler
             // changes control flow, so the frames of a watched class are computed again.
-            ClassWriter writer = wrapped > 0
+            ClassWriter writer = wrapped > 0 || timed > 0
                     ? new HierarchyWriter(loader, classNode.name, classNode.superName,
                             (classNode.access & Opcodes.ACC_INTERFACE) != 0)
                     : new ClassWriter(ClassWriter.COMPUTE_MAXS);
@@ -159,6 +179,58 @@ final class ProbeTransformer implements ClassFileTransformer {
     }
 
     private static final int NEARBY = 8;
+    private static final String TRACE = "dev/lupa/agent/TraceHook";
+
+    /**
+     * Makes a method report when it is entered and when it is left, by return or by exception, so a trace can draw the call tree.
+     * Constructors, static initialisers, bridges, synthetic methods and very small methods (getters, setters) are left alone.
+     */
+    private static boolean traceWrap(String className, MethodNode method) {
+        int skipped = Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE | Opcodes.ACC_BRIDGE | Opcodes.ACC_SYNTHETIC;
+        if ((method.access & skipped) != 0 || method.name.startsWith("<") || method.instructions.size() == 0) {
+            return false;
+        }
+        int real = 0;
+        int first = 0;
+        int last = 0;
+        for (AbstractInsnNode node = method.instructions.getFirst(); node != null; node = node.getNext()) {
+            if (node.getOpcode() >= 0) {
+                real++;
+            }
+            if (node instanceof LineNumberNode) {
+                int line = ((LineNumberNode) node).line;
+                first = first == 0 ? line : Math.min(first, line);
+                last = Math.max(last, line);
+            }
+        }
+        if (real < 8 || first == 0) {
+            return false;
+        }
+        org.objectweb.asm.tree.LabelNode start = new org.objectweb.asm.tree.LabelNode();
+        org.objectweb.asm.tree.LabelNode end = new org.objectweb.asm.tree.LabelNode();
+        org.objectweb.asm.tree.LabelNode handler = new org.objectweb.asm.tree.LabelNode();
+        InsnList code = method.instructions;
+        for (AbstractInsnNode node = code.getFirst(); node != null; node = node.getNext()) {
+            int opcode = node.getOpcode();
+            if (opcode >= Opcodes.IRETURN && opcode <= Opcodes.RETURN) {
+                code.insertBefore(node, new MethodInsnNode(Opcodes.INVOKESTATIC, TRACE, "exit", "()V", false));
+            }
+        }
+        InsnList enter = new InsnList();
+        enter.add(new LdcInsnNode(className));
+        enter.add(new LdcInsnNode(method.name));
+        enter.add(pushInt(first));
+        enter.add(pushInt(last));
+        enter.add(new MethodInsnNode(Opcodes.INVOKESTATIC, TRACE, "enter", "(Ljava/lang/String;Ljava/lang/String;II)V", false));
+        enter.add(start);
+        code.insert(enter);
+        code.add(end);
+        code.add(handler);
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, TRACE, "exit", "()V", false));
+        code.add(new InsnNode(Opcodes.ATHROW));
+        method.tryCatchBlocks.add(new org.objectweb.asm.tree.TryCatchBlockNode(start, end, handler, null));
+        return true;
+    }
 
     /** Puts a report on every line of the block that has code. Returns how many lines got one. */
     private static int injectBlock(ClassNode classNode, Probe probe) {

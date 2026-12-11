@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class Probe {
 
-    public enum Kind { LINE, EXCEPTION }
+    public enum Kind { LINE, EXCEPTION, TRACE }
 
     public enum Status { PENDING, ACTIVE, LINE_NOT_FOUND, FAILED, EXPIRED }
 
@@ -31,6 +31,8 @@ public final class Probe {
     public final long expiresAtMillis;
     /** Set for probes the agent made by itself to attach values to failed requests; the server never hears of them. */
     volatile boolean internal;
+    /** Set for the lines of a method that a trace records for one request; the hits go to that request, not to the server. */
+    volatile boolean trace;
 
     private final AtomicInteger hits = new AtomicInteger();
     private final AtomicInteger skipped = new AtomicInteger();

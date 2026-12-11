@@ -62,6 +62,10 @@ public final class LupaRuntime {
             if (probe == null) {
                 return;
             }
+            if (probe.trace) {
+                Trace.line(probe, line, names, values);
+                return;
+            }
             if (probe.condition != null && !probe.condition.holds(names, values)) {
                 return;
             }
@@ -86,6 +90,10 @@ public final class LupaRuntime {
      * leaving the method and the values of the method's variables. The same exception arrives here
      * once per watched method it passes through; it counts as one hit.
      */
+    static Instrumentation instrumentationInUse() {
+        return instrumentation;
+    }
+
     static ProbeRegistry registryInUse() {
         return registry;
     }
