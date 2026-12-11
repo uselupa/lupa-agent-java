@@ -20,7 +20,7 @@
 
 ---
 
-The Java agent and its command line tool: it adds log points and exception watches to running Java code without a restart or redeploy. The shaded jar relocates its own copy of ASM to `dev.lupa.shaded.asm` so it cannot clash with the application. `bin/lupa` is the launcher that starts a Java or Python program with the agent attached. Artifact: `dev.lupa:lupa-agent:0.26.1`.
+The Java agent and its command line tool: it adds log points and exception watches to running Java code without a restart or redeploy. The shaded jar relocates its own copy of ASM to `dev.lupa.shaded.asm` so it cannot clash with the application. `bin/lupa` is the launcher that starts a Java or Python program with the agent attached. Artifact: `dev.lupa:lupa-agent:0.29.0`.
 
 Build (needs [lupa-protocol](https://github.com/uselupa/lupa-protocol) installed first: `mvn -B install` there):
 

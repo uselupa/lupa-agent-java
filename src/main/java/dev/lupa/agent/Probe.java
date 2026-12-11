@@ -29,6 +29,8 @@ public final class Probe {
     final List<ValuePath> paths;
     final Condition condition;
     public final long expiresAtMillis;
+    /** Set for probes the agent made by itself to attach values to failed requests; the server never hears of them. */
+    volatile boolean internal;
 
     private final AtomicInteger hits = new AtomicInteger();
     private final AtomicInteger skipped = new AtomicInteger();

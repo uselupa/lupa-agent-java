@@ -1,17 +1,19 @@
 #!/bin/sh
 # The Lupa agent.
 #
-#   lupa login --server http://127.0.0.1:7400 --key KEY
-#       Once per machine. Saves the server and key in ~/.lupa/config, readable only by you.
-#
-#   lupa run java -jar my-app.jar             the application is named after the current folder
-#   lupa run --app orders uvicorn main:app    or give it a name
-#       Start one program connected: Java, Python, containers, anything watched from its first moment.
-#
-#   lupa agent
+#   lupa agent --server http://lupa.internal:7400 --key KEY
 #       Run once on a machine. It finds the programs running there; you connect them from the web screen.
 #
-#   lupa logout                               forgets the saved server and key
+#   lupa login --server http://lupa.internal:7400 --key KEY
+#       Once per machine: remembers the server and the key (in ~/.lupa/config, readable only by you).
+#
+#   lupa run <command>
+#       Start one program connected: for Python, containers, and anything that should be watched from its first moment.
+#       The application is named after the current folder; use --app to choose another name.
+#
+#   lupa run java -jar orders.jar
+#   lupa run --app orders uvicorn main:app --workers 4
+#   lupa run --server http://lupa.internal:7400 --key KEY python app.py     (no login needed)
 #
 # It works for Java and for Python, and for a command that starts both: the part of the agent that
 # lives inside each runtime is handed over through the environment, and whichever runtime starts
@@ -19,10 +21,10 @@
 # If something is missing, the program is still started, without Lupa, and one line says why.
 set -u
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-VERSION=0.26.1
+VERSION=0.29.0
 
 usage() {
-  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
   echo
   echo "Options for run, each also read from the environment:"
   echo "  --server URL   address of the Lupa server            LUPA_SERVER"
@@ -30,43 +32,36 @@ usage() {
   echo "  --key KEY      the agent key the server printed       LUPA_AGENT_KEY"
   echo "  --mask a,b     more variable names to hide            LUPA_MASK"
   echo "  --commit SHA   the commit that is running             LUPA_COMMIT"
-  echo
-  echo "Server and key come from, in order: the option, the environment, then ~/.lupa/config (lupa login)."
 }
 
-CONFIG_DIR=${LUPA_HOME:-$HOME/.lupa}
-CONFIG=$CONFIG_DIR/config
-# Reads one setting from the saved config. The file is read as plain lines, never run as a script.
-saved() { [ -f "$CONFIG" ] && sed -n "s/^$1=//p" "$CONFIG" | tail -n 1 || true; }
-
+CONFIG=${LUPA_CONFIG:-$HOME/.lupa/config}
 case "${1:-}" in
   run) shift ;;
   login)
     shift
-    SERVER=${LUPA_SERVER:-}; KEY=${LUPA_AGENT_KEY:-}
+    L_SERVER=; L_KEY=
     while [ $# -gt 0 ]; do
       case "$1" in
-        --server) SERVER=${2:-}; shift 2 ;;
-        --key) KEY=${2:-}; shift 2 ;;
+        --server) L_SERVER=${2:-}; shift 2 ;;
+        --key) L_KEY=${2:-}; shift 2 ;;
         *) echo "lupa: unknown option '$1' (use: lupa login --server URL --key KEY)" >&2; exit 2 ;;
       esac
     done
-    [ -n "$SERVER" ] && [ -n "$KEY" ] || { echo "lupa: login needs both --server URL and --key KEY" >&2; exit 2; }
-    case "$SERVER$KEY" in *[!A-Za-z0-9._:/@%+=~-]*) echo "lupa: the server address and key cannot contain spaces, quotes or line breaks" >&2; exit 2 ;; esac
-    case "$SERVER" in http://*|https://*) ;; *) echo "lupa: the server address must start with http:// or https://" >&2; exit 2 ;; esac
-    umask 077
-    mkdir -p "$CONFIG_DIR" && chmod 700 "$CONFIG_DIR"
-    tmp=$CONFIG.$$
-    printf 'server=%s\nkey=%s\n' "$SERVER" "$KEY" > "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$CONFIG"
-    echo "lupa: saved for this machine in $CONFIG (only you can read it). Now: lupa run <your command>"
-    exit 0 ;;
-  logout)
-    rm -f "$CONFIG"; echo "lupa: forgot the saved server and key"; exit 0 ;;
+    [ -n "$L_SERVER" ] && [ -n "$L_KEY" ] || { echo "lupa: give both --server and --key" >&2; exit 2; }
+    case "$L_SERVER$L_KEY" in *[\ ,\"\'\$\`\;\&\|\<\>]*) echo "lupa: the server and the key cannot contain spaces or special characters" >&2; exit 2 ;; esac
+    mkdir -p "$(dirname "$CONFIG")" && ( umask 077; printf 'server=%s\nkey=%s\n' "$L_SERVER" "$L_KEY" > "$CONFIG" ) || { echo "lupa: could not write $CONFIG" >&2; exit 1; }
+    chmod 600 "$CONFIG" 2>/dev/null
+    echo "lupa: saved to $CONFIG. Now start a program with: lupa run <your usual command>"; exit 0 ;;
   agent)
     # The agent for this whole machine: it finds the programs running here and shows them in the
     # web screen, where you pick the ones to connect. Runs until stopped.
     shift
     SERVER=${LUPA_SERVER:-}; KEY=${LUPA_AGENT_KEY:-}
+    if [ -f "$CONFIG" ]; then
+      while IFS='=' read -r name value; do
+        case "$name" in server) [ -n "$SERVER" ] || SERVER=$value ;; key) [ -n "$KEY" ] || KEY=$value ;; esac
+      done < "$CONFIG"
+    fi
     while [ $# -gt 0 ]; do
       case "$1" in
         --server) SERVER=${2:-}; shift 2 ;;
@@ -74,15 +69,21 @@ case "${1:-}" in
         *) echo "lupa: unknown option '$1' (use: lupa agent --server URL --key KEY)" >&2; exit 2 ;;
       esac
     done
-    SERVER=${SERVER:-$(saved server)}; KEY=${KEY:-$(saved key)}
     command -v java >/dev/null 2>&1 || { echo "lupa: the agent needs a JDK (java was not found on the PATH)" >&2; exit 1; }
     exec java -jar "$HERE/lupa-agent.jar" host --server "$SERVER" --key "$KEY" ;;
   version|--version) echo "lupa agent $VERSION"; exit 0 ;;
   help|--help|-h|"") usage; exit 0 ;;
-  *) echo "lupa: unknown command '$1' (try: lupa login, lupa run <your command>, or lupa agent)" >&2; exit 2 ;;
+  *) echo "lupa: unknown command '$1' (try: lupa agent, or lupa run -- <your command>)" >&2; exit 2 ;;
 esac
 
-SERVER=${LUPA_SERVER:-}; APP=${LUPA_APP:-}; KEY=${LUPA_AGENT_KEY:-}; MASK=${LUPA_MASK:-}; COMMIT=${LUPA_COMMIT:-}
+# What "lupa login" saved is the fallback for anything not given here or in the environment.
+SAVED_SERVER=; SAVED_KEY=
+if [ -f "$CONFIG" ]; then
+  while IFS='=' read -r name value; do
+    case "$name" in server) SAVED_SERVER=$value ;; key) SAVED_KEY=$value ;; esac
+  done < "$CONFIG"
+fi
+SERVER=${LUPA_SERVER:-$SAVED_SERVER}; APP=${LUPA_APP:-}; KEY=${LUPA_AGENT_KEY:-$SAVED_KEY}; MASK=${LUPA_MASK:-}; COMMIT=${LUPA_COMMIT:-}
 while [ $# -gt 0 ]; do
   case "$1" in
     --server) SERVER=${2:-}; shift 2 ;;
@@ -99,14 +100,14 @@ if [ $# -eq 0 ]; then
   echo "lupa: nothing to run. Put your usual command after run, for example: lupa run java -jar app.jar" >&2
   exit 2
 fi
-SERVER=${SERVER:-$(saved server)}; KEY=${KEY:-$(saved key)}
-# No name given: the current folder's name, with anything but letters, digits, dots, dashes and underscores made a dash.
-[ -n "$APP" ] || APP=$(basename -- "$PWD" | tr -c 'A-Za-z0-9._\n-' '-' | sed 's/^-*//; s/-*$//')
-APP=${APP:-app}
+if [ -z "$APP" ]; then
+  APP=$(basename "$(pwd)" | tr -c 'A-Za-z0-9._\n-' '-' | sed 's/^-*//')
+  [ -n "$APP" ] || APP=app
+fi
 
 off() { echo "[lupa] Lupa is off: $1. Starting the program without it." >&2; shift; exec "$@"; }
 why=
-[ -n "$SERVER" ] || why="no server address (run lupa login --server URL --key KEY once, or use --server)"
+[ -n "$SERVER" ] || why="no server address (use --server or LUPA_SERVER)"
 case "$APP" in *[!A-Za-z0-9._-]*) why="the application name may only have letters, digits, dots, dashes and underscores" ;; esac
 case "$SERVER$APP$KEY$MASK$COMMIT" in *[\ ,\"\']*) why="settings cannot contain spaces, commas or quotes" ;; esac
 case "$HERE" in *\ *) why="the agent's folder has a space in its path ($HERE)" ;; esac

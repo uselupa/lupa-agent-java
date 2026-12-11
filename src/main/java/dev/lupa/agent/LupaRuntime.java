@@ -86,6 +86,10 @@ public final class LupaRuntime {
      * leaving the method and the values of the method's variables. The same exception arrives here
      * once per watched method it passes through; it counts as one hit.
      */
+    static ProbeRegistry registryInUse() {
+        return registry;
+    }
+
     public static void thrown(Throwable exception, String className, String methodName, String meta, Object[] values) {
         if (REPORTING.get()) {
             return;
@@ -115,13 +119,19 @@ public final class LupaRuntime {
 
             Variable[] variables = VARIABLES.computeIfAbsent(meta, LupaRuntime::parse);
             StringBuilder text = new StringBuilder();
+            List<String[]> shown = new ArrayList<>();
             for (int i = 0; i < variables.length && i < values.length; i++) {
                 Variable variable = variables[i];
                 // Outside these lines the variable is not assigned yet, or belongs to a scope that has ended.
                 if (line <= 0 || variable.firstLine == 0 || (line >= variable.firstLine && line <= variable.lastLine)) {
-                    append(text, variable.name,
-                            Masking.hidden(variable.name) ? Masking.MASK : ValueFormatter.format(values[i]));
+                    String value = Masking.hidden(variable.name) ? Masking.MASK : ValueFormatter.format(values[i]);
+                    append(text, variable.name, value);
+                    shown.add(new String[] {variable.name, value});
                 }
+            }
+            RequestHook.frame(Probe.simpleName(className) + '.' + methodName, line, shown);
+            if (probe.internal) {
+                return; // the agent's own watch: the values belong to the request, nothing is printed or sent
             }
             String description = describe(exception);
             String location = Probe.simpleName(className) + '.' + methodName + (line > 0 ? ":" + line : "");

@@ -67,8 +67,13 @@ final class ProbeService {
         if (kind == Probe.Kind.LINE && line < 1) {
             throw new Refused(400, "'line' must be a positive line number");
         }
-        if (kind == Probe.Kind.EXCEPTION && registry.exceptionProbeFor(className) != null) {
-            throw new Refused(409, "exceptions of " + className + " are already being watched");
+        if (kind == Probe.Kind.EXCEPTION) {
+            Probe existing = registry.exceptionProbeFor(className);
+            if (existing != null && existing.internal) {
+                registry.remove(existing.id); // the agent's own watch gives way to the person's; it is restored by the retransform below
+            } else if (existing != null) {
+                throw new Refused(409, "exceptions of " + className + " are already being watched");
+            }
         }
         List<ValuePath> expressions = new ArrayList<>();
         Condition condition = null;

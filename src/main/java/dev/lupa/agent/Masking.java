@@ -109,6 +109,63 @@ final class Masking {
         return EXTRA_NAMES.size();
     }
 
+    private static final java.util.regex.Pattern JSON_STRING = java.util.regex.Pattern.compile("\"([^\"\\\\]{1,60})\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+    private static final java.util.regex.Pattern JSON_NUMBER = java.util.regex.Pattern.compile("\"([^\"\\\\]{1,60})\"\\s*:\\s*(-?[0-9][0-9.eE+-]*)");
+    private static final java.util.regex.Pattern FORM_PAIR = java.util.regex.Pattern.compile("(^|&)([^=&]{1,60})=([^&]*)");
+    private static final java.util.regex.Pattern XML_TAG = java.util.regex.Pattern.compile("<([A-Za-z_][\\w.-]{0,59})>([^<]*)</\\1>");
+
+    /** Names whose values in a request or response body are hidden, besides everything {@link #sensitive} hides. */
+    private static boolean bodySensitive(String name) {
+        if (sensitive(name)) {
+            return true;
+        }
+        String words = ' ' + words(name) + ' ';
+        for (String word : new String[] {"email", "mail", "phone", "mobile", "card", "cvv", "cvc", "iban", "ssn", "pan", "birth", "dob", "address", "passport"}) {
+            if (words.contains(' ' + word + ' ')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** A body (JSON, form or XML) with the values of sensitive names replaced by the mask, then the same shape scrubbing as any text. */
+    static String scrubBody(String body, String contentType) {
+        String text = body;
+        java.util.regex.Matcher json = JSON_STRING.matcher(text);
+        StringBuilder out = new StringBuilder();
+        while (json.find()) {
+            json.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(bodySensitive(json.group(1)) ? '"' + json.group(1) + "\":\"" + MASK + '"' : json.group()));
+        }
+        json.appendTail(out);
+        text = out.toString();
+        java.util.regex.Matcher number = JSON_NUMBER.matcher(text);
+        out = new StringBuilder();
+        while (number.find()) {
+            number.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(bodySensitive(number.group(1)) ? '"' + number.group(1) + "\":\"" + MASK + '"' : number.group()));
+        }
+        number.appendTail(out);
+        text = out.toString();
+        String lower = contentType == null ? "" : contentType.toLowerCase();
+        if (lower.contains("x-www-form-urlencoded")) {
+            java.util.regex.Matcher form = FORM_PAIR.matcher(text);
+            out = new StringBuilder();
+            while (form.find()) {
+                form.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(form.group(1) + form.group(2) + '=' + (bodySensitive(form.group(2)) ? MASK : form.group(3))));
+            }
+            form.appendTail(out);
+            text = out.toString();
+        } else if (lower.contains("xml")) {
+            java.util.regex.Matcher xml = XML_TAG.matcher(text);
+            out = new StringBuilder();
+            while (xml.find()) {
+                xml.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(bodySensitive(xml.group(1)) ? '<' + xml.group(1) + '>' + MASK + "</" + xml.group(1) + '>' : xml.group()));
+            }
+            xml.appendTail(out);
+            text = out.toString();
+        }
+        return scrub(text);
+    }
+
     /** True if a variable or field with this name must not be shown. */
     static boolean sensitive(String name) {
         String normalized = normalize(name);

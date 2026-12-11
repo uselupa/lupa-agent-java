@@ -33,7 +33,8 @@ public final class RequestHook {
 
     private static final int MAX_WAITING = 5000;
     private static final int MAX_HEADERS = 30;
-    private static final int PER_MINUTE = Integer.getInteger("lupa.requests.max-per-minute", 1200);
+    static volatile int slowMs = 800;
+    static volatile int perMinute = Integer.getInteger("lupa.requests.max-per-minute", 1200);
     private static final String[] NEVER_KEPT = {"auth", "cookie", "token", "key", "secret", "session", "csrf", "xsrf", "password", "credential"};
 
     /** Set from the server's answer: whether this application's requests are being kept. */
@@ -62,6 +63,40 @@ public final class RequestHook {
         String path = "";
         String query = "";
         Map<String, Object> headers;
+        List<Object> frames;
+        List<Object> logs;
+        List<Object> calls;
+    }
+
+    private static final int MAX_CALLS = 100;
+
+    /** A call the application made to its database while serving the request on this thread. */
+    static void call(String kind, String sql, long millis, long rows, String error) {
+        try {
+            Active active = ACTIVE.get();
+            if (active == null || !active.recording) {
+                return;
+            }
+            if (active.calls == null) {
+                active.calls = new ArrayList<>();
+            }
+            if (active.calls.size() >= MAX_CALLS) {
+                return;
+            }
+            Map<String, Object> line = new LinkedHashMap<>();
+            line.put("kind", kind);
+            line.put("sql", sql == null ? "" : Masking.scrub(clip(sql, 500)));
+            line.put("ms", millis);
+            if (rows >= 0) {
+                line.put("rows", rows);
+            }
+            if (error != null) {
+                line.put("error", Masking.scrub(clip(error, 200)));
+            }
+            active.calls.add(line);
+        } catch (Throwable ignored) {
+            // the application's call must go on
+        }
     }
 
     /** The public methods of the servlet interfaces, found once per request class. */
@@ -84,6 +119,9 @@ public final class RequestHook {
             if (active.recording) {
                 active.startMillis = System.currentTimeMillis();
                 Access access = access(request);
+                if (request != null) {
+                    LogCapture.installOnce(request.getClass().getClassLoader());
+                }
                 if (access == null) {
                     active.recording = false;
                 } else {
@@ -94,6 +132,103 @@ public final class RequestHook {
                 }
             }
             ACTIVE.set(active);
+        } catch (Throwable ignored) {
+            // the application's request must go on
+        }
+    }
+
+    private static final ThreadLocal<Boolean> DEFERRED = new ThreadLocal<>();
+    private static final ThreadLocal<Map<String, Object>> PENDING = new ThreadLocal<>();
+
+    /**
+     * Called by the Spring Boot starter's filter before the request is passed on: the record of this request
+     * is held back until {@link #finish} adds the bodies, which are only known once the filter chain has returned.
+     */
+    public static void defer() {
+        DEFERRED.set(Boolean.TRUE);
+        PENDING.remove();
+    }
+
+    /** Called by the starter's filter when the request is done. Bodies are masked here; null means there is none to keep. */
+    public static void finish(String requestBody, String requestType, String responseBody, String responseType) {
+        try {
+            DEFERRED.remove();
+            Map<String, Object> record = PENDING.get();
+            PENDING.remove();
+            if (record == null) {
+                return;
+            }
+            if (requestBody != null) {
+                record.put("requestBody", Masking.scrubBody(clip(requestBody, 16000), requestType));
+                record.put("requestType", clip(requestType == null ? "" : requestType, 100));
+            }
+            if (responseBody != null) {
+                record.put("responseBody", Masking.scrubBody(clip(responseBody, 16000), responseType));
+                record.put("responseType", clip(responseType == null ? "" : responseType, 100));
+            }
+            offer(record);
+        } catch (Throwable ignored) {
+            // the application's request must go on
+        }
+    }
+
+    private static final int MAX_LOG_LINES = 100;
+
+    /** A line the application logged, taken by {@link LogCapture} on the thread that serves a request. */
+    static void logLine(String level, String logger, String text) {
+        try {
+            Active active = ACTIVE.get();
+            if (active == null || !active.recording) {
+                return;
+            }
+            if (active.logs == null) {
+                active.logs = new ArrayList<>();
+            }
+            if (active.logs.size() >= MAX_LOG_LINES) {
+                return;
+            }
+            Map<String, Object> line = new LinkedHashMap<>();
+            line.put("ms", Math.max(0, (System.nanoTime() - active.startNanos) / 1_000_000));
+            line.put("level", clip(level, 10));
+            line.put("logger", clip(logger == null ? "" : logger, 200));
+            line.put("text", Masking.scrub(clip(text == null ? "" : text, 500)));
+            active.logs.add(line);
+        } catch (Throwable ignored) {
+            // logging must go on
+        }
+    }
+
+    private static final int MAX_FRAMES = 12;
+    private static final int MAX_VARIABLES = 30;
+
+    /**
+     * Called by the exception watch of an application class, while an exception leaves one of its methods:
+     * the variables of that method at that moment. They belong to the request being served on this thread.
+     */
+    static void frame(String where, int line, List<String[]> variables) {
+        try {
+            Active active = ACTIVE.get();
+            if (active == null || !active.recording) {
+                return;
+            }
+            if (active.frames == null) {
+                active.frames = new ArrayList<>();
+            }
+            if (active.frames.size() >= MAX_FRAMES) {
+                return;
+            }
+            Map<String, Object> frame = new LinkedHashMap<>();
+            frame.put("where", where);
+            frame.put("line", line);
+            List<Object> vars = new ArrayList<>();
+            for (String[] variable : variables) {
+                if (vars.size() >= MAX_VARIABLES) {
+                    break;
+                }
+                vars.add(List.of(variable[0], Masking.scrub(clip(variable[1], 300))));
+            }
+            frame.put("vars", vars);
+            active.frames.add(frame);
         } catch (Throwable ignored) {
             // the application's request must go on
         }
@@ -124,12 +259,26 @@ public final class RequestHook {
             }
             record.put("status", status);
             record.put("headers", active.headers);
+            if (active.logs != null && !active.logs.isEmpty()) {
+                record.put("logs", active.logs);
+            }
+            if (active.calls != null && !active.calls.isEmpty()) {
+                record.put("calls", active.calls);
+            }
             if (failure != null) {
+                AutoErrors.watch(failure);
+                if (active.frames != null && !active.frames.isEmpty()) {
+                    record.put("values", active.frames);
+                }
                 record.put("error", failure.getClass().getName());
                 record.put("errorMessage", Masking.scrub(clip(String.valueOf(failure.getMessage()), 500)));
                 record.put("stack", Masking.scrub(clip(stack(failure), 6000)));
             }
-            offer(record);
+            if (Boolean.TRUE.equals(DEFERRED.get())) {
+                PENDING.set(record); // the starter's filter adds the bodies and offers it
+            } else {
+                offer(record);
+            }
         } catch (Throwable ignored) {
             // the application's request must go on
         }
@@ -181,7 +330,7 @@ public final class RequestHook {
             windowStart = now;
             WINDOW_COUNT.set(0);
         }
-        if (WINDOW_COUNT.incrementAndGet() > PER_MINUTE) {
+        if (WINDOW_COUNT.incrementAndGet() > perMinute) {
             DROPPED.incrementAndGet();
             return false;
         }

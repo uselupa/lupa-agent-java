@@ -208,6 +208,12 @@ final class ServerLink implements Runnable {
             RequestHook.restore(requests); // keep them for the next try
             throw failure;
         }
+        if (response.get("slowMs") instanceof Number) {
+            RequestHook.slowMs = Math.max(1, ((Number) response.get("slowMs")).intValue());
+        }
+        if (response.get("perMinute") instanceof Number) {
+            RequestHook.perMinute = Math.max(1, ((Number) response.get("perMinute")).intValue());
+        }
         if (response.get("capture") instanceof Boolean) {
             RequestHook.collecting = (Boolean) response.get("capture");
         }

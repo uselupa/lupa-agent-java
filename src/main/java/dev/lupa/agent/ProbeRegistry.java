@@ -41,11 +41,27 @@ public final class ProbeRegistry {
 
     /** The exception probe currently watching the given class, or null. */
     public Probe exceptionProbeFor(String className) {
+        Probe internal = null;
         for (Probe probe : activeFor(className)) {
             if (probe.kind == Probe.Kind.EXCEPTION) {
-                return probe;
+                if (!probe.internal) {
+                    return probe;
+                }
+                internal = probe;
             }
         }
-        return null;
+        return internal;
+    }
+
+    /** Watches a class for exceptions on the agent's own account. Returns the probe, or null if the class already has one. */
+    public Probe createInternalExceptionProbe(String className) {
+        if (exceptionProbeFor(className) != null) {
+            return null;
+        }
+        String id = "auto-" + sequence.incrementAndGet();
+        Probe probe = new Probe(id, Probe.Kind.EXCEPTION, className, 0, List.of(), null, Integer.MAX_VALUE, 1000, 30L * 24 * 3600);
+        probe.internal = true;
+        probes.put(id, probe);
+        return probe;
     }
 }
