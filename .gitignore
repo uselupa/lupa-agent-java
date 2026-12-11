@@ -1,0 +1,9 @@
+# anchored on purpose: src/build holds source (the build-time Relocate class)
+/build/
+target/
+dist/
+.idea/
+*.iml
+.vscode/
+.DS_Store
+.deps/

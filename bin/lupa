@@ -1,0 +1,99 @@
+#!/bin/sh
+# The Lupa agent.
+#
+#   lupa agent --server http://lupa.internal:7400 --key KEY
+#       Run once on a machine. It finds the programs running there; you connect them from the web screen.
+#
+#   lupa run ... -- <command>
+#       Start one program connected: for Python, containers, and anything that should be watched from its first moment.
+#
+#   lupa run --server http://lupa.internal:7400 --app orders --key KEY -- java -jar orders.jar
+#   lupa run -- python app.py                 (settings from LUPA_SERVER, LUPA_APP, LUPA_AGENT_KEY)
+#   lupa run -- uvicorn main:app --workers 4
+#
+# It works for Java and for Python, and for a command that starts both: the part of the agent that
+# lives inside each runtime is handed over through the environment, and whichever runtime starts
+# picks up its own. Nothing is installed, and the program is started exactly as you wrote it.
+# If something is missing, the program is still started, without Lupa, and one line says why.
+set -u
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+VERSION=0.25.0
+
+usage() {
+  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+  echo
+  echo "Options for run, each also read from the environment:"
+  echo "  --server URL   address of the Lupa server            LUPA_SERVER"
+  echo "  --app NAME     name of the application in Lupa        LUPA_APP (default: app)"
+  echo "  --key KEY      the agent key the server printed       LUPA_AGENT_KEY"
+  echo "  --mask a,b     more variable names to hide            LUPA_MASK"
+  echo "  --commit SHA   the commit that is running             LUPA_COMMIT"
+}
+
+case "${1:-}" in
+  run) shift ;;
+  agent)
+    # The agent for this whole machine: it finds the programs running here and shows them in the
+    # web screen, where you pick the ones to connect. Runs until stopped.
+    shift
+    SERVER=${LUPA_SERVER:-}; KEY=${LUPA_AGENT_KEY:-}
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --server) SERVER=${2:-}; shift 2 ;;
+        --key) KEY=${2:-}; shift 2 ;;
+        *) echo "lupa: unknown option '$1' (use: lupa agent --server URL --key KEY)" >&2; exit 2 ;;
+      esac
+    done
+    command -v java >/dev/null 2>&1 || { echo "lupa: the agent needs a JDK (java was not found on the PATH)" >&2; exit 1; }
+    exec java -jar "$HERE/lupa-agent.jar" host --server "$SERVER" --key "$KEY" ;;
+  version|--version) echo "lupa agent $VERSION"; exit 0 ;;
+  help|--help|-h|"") usage; exit 0 ;;
+  *) echo "lupa: unknown command '$1' (try: lupa agent, or lupa run -- <your command>)" >&2; exit 2 ;;
+esac
+
+SERVER=${LUPA_SERVER:-}; APP=${LUPA_APP:-}; KEY=${LUPA_AGENT_KEY:-}; MASK=${LUPA_MASK:-}; COMMIT=${LUPA_COMMIT:-}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --server) SERVER=${2:-}; shift 2 ;;
+    --app) APP=${2:-}; shift 2 ;;
+    --key) KEY=${2:-}; shift 2 ;;
+    --mask) MASK=${2:-}; shift 2 ;;
+    --commit) COMMIT=${2:-}; shift 2 ;;
+    --) shift; break ;;
+    -*) echo "lupa: unknown option '$1'" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+if [ $# -eq 0 ]; then
+  echo "lupa: nothing to run. Put your usual command after --, for example: lupa run -- java -jar app.jar" >&2
+  exit 2
+fi
+APP=${APP:-app}
+
+off() { echo "[lupa] Lupa is off: $1. Starting the program without it." >&2; shift; exec "$@"; }
+why=
+[ -n "$SERVER" ] || why="no server address (use --server or LUPA_SERVER)"
+case "$APP" in *[!A-Za-z0-9._-]*) why="the application name may only have letters, digits, dots, dashes and underscores" ;; esac
+case "$SERVER$APP$KEY$MASK$COMMIT" in *[\ ,\"\']*) why="settings cannot contain spaces, commas or quotes" ;; esac
+case "$HERE" in *\ *) why="the agent's folder has a space in its path ($HERE)" ;; esac
+[ -z "$why" ] || { reason=$why; off "$reason" "$@"; }
+
+# Java: the JVM reads this variable itself and loads the agent before the program starts.
+if [ -f "$HERE/lupa-agent.jar" ]; then
+  options="server=$SERVER,app=$APP,stderr=off"
+  [ -z "$MASK" ] || options="$options,mask=$(printf %s "$MASK" | tr ',' ':')"
+  [ -z "$COMMIT" ] || options="$options,commit=$COMMIT"
+  JAVA_TOOL_OPTIONS="-javaagent:$HERE/lupa-agent.jar=$options${JAVA_TOOL_OPTIONS:+ $JAVA_TOOL_OPTIONS}"
+  export JAVA_TOOL_OPTIONS
+fi
+# Python: a start-up file on the module path starts the agent in every Python process (3.12 or newer).
+if [ -d "$HERE/python/lupa_agent" ]; then
+  PYTHONPATH="$HERE/python/lupa_agent/boot:$HERE/python${PYTHONPATH:+:$PYTHONPATH}"
+  LUPA_AUTOSTART=1
+  export PYTHONPATH LUPA_AUTOSTART
+fi
+LUPA_SERVER=$SERVER; LUPA_APP=$APP; LUPA_AGENT_KEY=$KEY
+export LUPA_SERVER LUPA_APP LUPA_AGENT_KEY
+[ -z "$MASK" ] || { LUPA_MASK=$MASK; export LUPA_MASK; }
+[ -z "$COMMIT" ] || { LUPA_COMMIT=$COMMIT; export LUPA_COMMIT; }
+exec "$@"
