@@ -17,7 +17,7 @@
 # If something is missing, the program is still started, without Lupa, and one line says why.
 set -u
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-VERSION=0.25.0
+VERSION=0.26.1
 
 usage() {
   sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'

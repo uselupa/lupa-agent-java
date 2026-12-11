@@ -22,6 +22,7 @@ public final class LupaAgent {
     private static boolean started;
     private static boolean linked;
     private static ProbeRegistry probes;
+    private static Instrumentation instrumentationInUse;
 
     private LupaAgent() {
     }
@@ -83,6 +84,7 @@ public final class LupaAgent {
                 ServerLink.declaredCommit = option(args, "commit");
             }
             probes = registry;
+            instrumentationInUse = instrumentation;
             started = true;
             // Lets code inside the application (the Spring Boot starter) see that the agent is here.
             System.setProperty("lupa.agent", "ready");
@@ -128,6 +130,8 @@ public final class LupaAgent {
     }
 
     private static void link(String server, String app, String key) {
+        // The requests the application serves are kept by the server it joins, so watching them starts here.
+        RequestTransformer.install(instrumentationInUse);
         Thread link = new Thread(new ServerLink(probes, server, app, key), "lupa-server-link");
         link.setDaemon(true);
         link.start();

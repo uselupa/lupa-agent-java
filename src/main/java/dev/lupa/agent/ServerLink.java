@@ -197,9 +197,23 @@ final class ServerLink implements Runnable {
                 request.put("classes", names);
             }
         }
-        Map<String, Object> response = Json.parseObject(post(Json.write(request)));
+        List<Object> requests = RequestHook.collecting ? RequestHook.drain(200) : new ArrayList<>();
+        if (!requests.isEmpty()) {
+            request.put("requests", requests);
+        }
+        Map<String, Object> response;
+        try {
+            response = Json.parseObject(post(Json.write(request)));
+        } catch (Exception failure) {
+            RequestHook.restore(requests); // keep them for the next try
+            throw failure;
+        }
+        if (response.get("capture") instanceof Boolean) {
+            RequestHook.collecting = (Boolean) response.get("capture");
+        }
         if (Boolean.TRUE.equals(response.get("disconnect"))) {
             dismissed = true;
+            RequestHook.collecting = false;
             return;
         }
         sentSequence = lastSequence;
