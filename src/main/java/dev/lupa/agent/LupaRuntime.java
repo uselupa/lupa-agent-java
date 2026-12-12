@@ -67,6 +67,12 @@ public final class LupaRuntime {
                 return;
             }
             if (probe.condition != null && !probe.condition.holds(names, values)) {
+                if (!probe.hasWarning()) {
+                    String why = probe.condition.unreadable(names, values);
+                    if (why != null) {
+                        probe.warn(why);
+                    }
+                }
                 return;
             }
             if (!probe.tryHit()) {

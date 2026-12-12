@@ -40,6 +40,8 @@ public final class Probe {
     private int reportedThisSecond;
     private volatile Status status = Status.PENDING;
     private volatile String note = "";
+    /** A hint about why nothing is captured, for example a condition that can never match; shown with the note. */
+    private volatile String warning = "";
 
     public Probe(String id, Kind kind, String className, int line, List<ValuePath> paths, Condition condition,
                  int maxHits, int maxPerSecond, long ttlSeconds) {
@@ -91,7 +93,11 @@ public final class Probe {
 
     public int hits() { return Math.min(hits.get(), maxHits); }
     public Status status() { return status; }
-    public String note() { return note; }
+    public String note() { return warning.isEmpty() ? note : note.isEmpty() ? warning : note + "; " + warning; }
+
+    boolean hasWarning() { return !warning.isEmpty(); }
+
+    void warn(String text) { this.warning = text; }
 
     void status(Status newStatus, String newNote) {
         if (status != Status.EXPIRED) {

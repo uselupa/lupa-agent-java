@@ -75,6 +75,27 @@ final class Condition {
     }
 
     /**
+     * Why this condition cannot match on this line, or null if every value it needs can be read. Said once
+     * to the person, so that a watch that never captures anything explains itself.
+     */
+    String unreadable(String[] names, Object[] values) {
+        for (Comparison comparison : comparisons) {
+            Object actual = comparison.path.read(names, values);
+            if (actual instanceof ValuePath.Missing) {
+                StringBuilder known = new StringBuilder();
+                for (String name : names) {
+                    if (!Masking.hidden(name) && !name.startsWith("$") && !name.equals("this")) {
+                        known.append(known.length() == 0 ? "" : ", ").append(name);
+                    }
+                }
+                return "The condition '" + text + "' cannot match: " + ((ValuePath.Missing) actual).text.replaceAll("^<|>$", "")
+                        + (known.length() == 0 ? "" : ". Variables here: " + known);
+            }
+        }
+        return null;
+    }
+
+    /**
      * What the condition looked at on this run: the text of each value it compares and the value it
      * had, in the order of the condition, without repeats. A value that cannot be read is left out.
      */

@@ -131,6 +131,14 @@ class ValuePathAndConditionTest {
     }
 
     @Test
+    void aConditionThatCannotMatchSaysWhy() {
+        assertNull(Condition.parse("order.quantity >= 3").unreadable(names, values));
+        String unknown = Condition.parse("cuont > 1").unreadable(names, values);
+        assertTrue(unknown.contains("no variable 'cuont'") && unknown.contains("Variables here: order, count"), unknown);
+        assertTrue(Condition.parse("order.nothing == 1").unreadable(names, values).contains("no field 'nothing'"));
+    }
+
+    @Test
     void aConditionOnSomethingMissingDoesNotHold() {
         assertFalse(holds("order.nothing == 1"));
         assertFalse(holds("order.customerId > 3"));
