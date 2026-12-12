@@ -6,7 +6,7 @@
 
   <groupId>dev.lupa</groupId>
   <artifactId>lupa-agent</artifactId>
-  <version>0.39.1</version>
+  <version>0.39.2</version>
   <packaging>jar</packaging>
 
   <name>Lupa Java agent</name>
