@@ -74,6 +74,29 @@ final class Condition {
         return true;
     }
 
+    /**
+     * What the condition looked at on this run: the text of each value it compares and the value it
+     * had, in the order of the condition, without repeats. A value that cannot be read is left out.
+     */
+    List<String[]> seen(String[] names, Object[] values) {
+        List<String[]> result = new ArrayList<>();
+        for (Comparison comparison : comparisons) {
+            String text = comparison.path.text;
+            Object actual = comparison.path.read(names, values);
+            if (actual instanceof ValuePath.Missing || comparison.path.hidden()) {
+                continue;
+            }
+            boolean repeated = false;
+            for (String[] known : result) {
+                repeated |= known[0].equals(text);
+            }
+            if (!repeated) {
+                result.add(new String[] {text, ValueFormatter.formatFull(actual)});
+            }
+        }
+        return result;
+    }
+
     private static final class Comparison {
         final ValuePath path;
         final String operator;

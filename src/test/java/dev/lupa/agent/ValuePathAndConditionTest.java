@@ -121,6 +121,16 @@ class ValuePathAndConditionTest {
     }
 
     @Test
+    void aConditionReportsTheValuesItLookedAt() {
+        java.util.List<String[]> seen = Condition.parse("order.quantity >= 3 && count > 1 && order.quantity < 100").seen(names, values);
+        assertEquals(2, seen.size());
+        assertEquals("order.quantity", seen.get(0)[0]);
+        assertEquals("count", seen.get(1)[0]);
+        assertEquals("3", seen.get(1)[1]);
+        assertTrue(Condition.parse("order.nothing == 1").seen(names, values).isEmpty());
+    }
+
+    @Test
     void aConditionOnSomethingMissingDoesNotHold() {
         assertFalse(holds("order.nothing == 1"));
         assertFalse(holds("order.customerId > 3"));

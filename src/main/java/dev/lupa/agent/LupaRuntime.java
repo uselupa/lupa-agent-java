@@ -221,6 +221,18 @@ public final class LupaRuntime {
                 append(text, path.text, path.hidden() ? Masking.MASK : ValueFormatter.formatFull(path.read(names, values)));
             }
         }
+        if (probe.condition != null) {
+            // show what the "only when" condition saw, unless the line already lists that value
+            for (String[] seen : probe.condition.seen(names, values)) {
+                boolean listed = false;
+                for (String shownName : probe.expressions.isEmpty() ? names : probe.paths.stream().map(path -> path.text).toArray(String[]::new)) {
+                    listed |= shownName.equals(seen[0]);
+                }
+                if (!listed) {
+                    append(text, seen[0], seen[1]);
+                }
+            }
+        }
         return text.toString();
     }
 
