@@ -1,6 +1,8 @@
 package dev.lupa.agent;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -14,7 +16,7 @@ import java.util.regex.Pattern;
  * whatever the variable is called. Names alone are not enough: a login form's e-mail often
  * travels in a variable called {@code key} or {@code value}.
  *
- * <p>Masking is on by default and cannot be switched off; more names can be added when the agent starts.
+ * <p>Masking is on by default. Which names and shapes are hidden is set on the server's Settings page and sent to the agent; until the server answers the agent uses the starting lists below. More names can be added when the agent starts.
  * An added name is matched word by word: {@code phone} also hides {@code clientPhone},
  * {@code phone_number} and {@code emailOrPhone}, but not {@code telephoneBook} written as one word,
  * and {@code ip} hides {@code clientIp} but not {@code zip}.
@@ -23,13 +25,96 @@ final class Masking {
 
     static final String MASK = "***";
 
-    /** A name is sensitive when, lower-cased and without separators, it contains one of these. */
-    private static final String[] FRAGMENTS = {
+    /**
+     * What is hidden is set from the server's Settings page; these are only the rules an agent starts
+     * with and keeps if it cannot reach the server, so that nothing is shown by accident.
+     */
+    private static final String[] START_NAMES = {
         "password", "passwd", "passphrase", "pwd", "secret", "token", "apikey", "authorization",
-        "credential", "privatekey", "cardnumber", "cvv", "cvc", "ssn", "cookie", "sessionid", "sessionkey"
+        "credential", "privatekey", "cardnumber", "cvv", "cvc", "ssn", "cookie", "sessionid", "sessionkey",
+        "pin", "pan", "auth", "otp"
     };
-    /** Short names that are sensitive only as the whole name ("pin" must not match "shipping"). */
-    private static final Set<String> WHOLE_NAMES = Set.of("pin", "pan", "auth", "otp");
+    private static final String[] START_BODY_NAMES = {"email", "mail", "phone", "mobile", "card", "iban", "birth", "dob", "address", "passport"};
+
+    /** One set of rules, swapped as a whole so a capture never sees half of two. */
+    private static final class Rules {
+        final long version;
+        final List<String> names;       // normalized: lower case, no separators
+        final List<String> bodyNames;   // words joined by a space
+        final Set<String> shownOnly;    // words joined by a space; empty: nothing is held back
+        final boolean email, phone, card, iban, token, urlLogin;
+
+        Rules(long version, List<String> names, List<String> bodyNames, Set<String> shownOnly, boolean[] shapes) {
+            this.version = version;
+            this.names = names;
+            this.bodyNames = bodyNames;
+            this.shownOnly = shownOnly;
+            this.email = shapes[0];
+            this.phone = shapes[1];
+            this.card = shapes[2];
+            this.iban = shapes[3];
+            this.token = shapes[4];
+            this.urlLogin = shapes[5];
+        }
+    }
+
+    private static volatile Rules rules = startingRules();
+
+    private static Rules startingRules() {
+        List<String> names = new ArrayList<>();
+        for (String name : START_NAMES) {
+            names.add(name);
+        }
+        List<String> body = new ArrayList<>();
+        for (String name : START_BODY_NAMES) {
+            body.add(name);
+        }
+        return new Rules(0, names, body, Set.of(), new boolean[] {true, true, true, true, true, true});
+    }
+
+    /** The rules from the server. {@code config} is what its settings page saved. */
+    @SuppressWarnings("unchecked")
+    static void apply(java.util.Map<String, Object> config) {
+        try {
+            List<String> names = new ArrayList<>();
+            for (Object item : (List<Object>) config.getOrDefault("names", List.of())) {
+                String name = normalize(String.valueOf(item));
+                if (!name.isEmpty()) {
+                    names.add(name);
+                }
+            }
+            List<String> body = new ArrayList<>();
+            for (Object item : (List<Object>) config.getOrDefault("bodyNames", List.of())) {
+                String words = words(String.valueOf(item));
+                if (!words.isEmpty()) {
+                    body.add(words);
+                }
+            }
+            Set<String> shown = new java.util.HashSet<>();
+            for (Object item : (List<Object>) config.getOrDefault("showOnly", List.of())) {
+                String words = words(String.valueOf(item));
+                if (!words.isEmpty()) {
+                    shown.add(words);
+                }
+            }
+            java.util.Map<String, Object> shapes = config.get("shapes") instanceof java.util.Map ? (java.util.Map<String, Object>) config.get("shapes") : java.util.Map.of();
+            String[] keys = {"email", "phone", "card", "iban", "token", "urlLogin"};
+            boolean[] on = new boolean[keys.length];
+            for (int i = 0; i < keys.length; i++) {
+                on[i] = !Boolean.FALSE.equals(shapes.get(keys[i]));
+            }
+            long version = config.get("version") instanceof Number ? ((Number) config.get("version")).longValue() : 0;
+            rules = new Rules(version, names, body, shown, on);
+        } catch (RuntimeException unreadable) {
+            // Keep the rules in force: a setting that cannot be read must not loosen anything.
+        }
+    }
+
+    /** Which version of the server's rules this agent holds; 0 for the starting rules. */
+    static long rulesVersion() {
+        return rules.version;
+    }
+
     private static final Set<String> EXTRA_NAMES = ConcurrentHashMap.newKeySet(); // each entry: words joined by a space
     private static final Set<String> SHOWN_NAMES = ConcurrentHashMap.newKeySet(); // empty: show everything not masked
     private static final Pattern WORD_BREAK =
@@ -77,6 +162,7 @@ final class Masking {
         EXTRA_NAMES.clear();
         SHOWN_NAMES.clear();
         personal = true;
+        rules = startingRules();
     }
 
     static int shownNames() {
@@ -88,11 +174,17 @@ final class Masking {
         if (sensitive(name)) {
             return true;
         }
-        if (SHOWN_NAMES.isEmpty() || "this".equals(name)) {
+        Set<String> remote = rules.shownOnly;
+        if ((SHOWN_NAMES.isEmpty() && remote.isEmpty()) || "this".equals(name)) {
             return false;
         }
         String words = ' ' + words(name) + ' ';
         for (String shown : SHOWN_NAMES) {
+            if (words.contains(' ' + shown + ' ')) {
+                return false;
+            }
+        }
+        for (String shown : remote) {
             if (words.contains(' ' + shown + ' ')) {
                 return false;
             }
@@ -120,7 +212,7 @@ final class Masking {
             return true;
         }
         String words = ' ' + words(name) + ' ';
-        for (String word : new String[] {"email", "mail", "phone", "mobile", "card", "cvv", "cvc", "iban", "ssn", "pan", "birth", "dob", "address", "passport"}) {
+        for (String word : rules.bodyNames) {
             if (words.contains(' ' + word + ' ')) {
                 return true;
             }
@@ -171,27 +263,44 @@ final class Masking {
 
     /** Personal data that sits inside text values, whatever the field is called: addresses, phone numbers, IBANs, tokens. */
     static String personal(String text) {
-        String hidden = IBAN.matcher(EMAIL.matcher(text).replaceAll(MASK)).replaceAll(MASK);
-        return PHONE.matcher(hidden).replaceAll(MASK);
+        Rules now = rules;
+        String hidden = text;
+        if (now.email) {
+            hidden = EMAIL.matcher(hidden).replaceAll(MASK);
+        }
+        if (now.iban) {
+            hidden = IBAN.matcher(hidden).replaceAll(MASK);
+        }
+        return now.phone ? PHONE.matcher(hidden).replaceAll(MASK) : hidden;
     }
 
     /** True if a variable or field with this name must not be shown. */
     static boolean sensitive(String name) {
         String normalized = normalize(name);
-        if (WHOLE_NAMES.contains(normalized)) {
-            return true;
-        }
-        if (!EXTRA_NAMES.isEmpty()) {
-            String words = ' ' + words(name) + ' ';
-            for (String extra : EXTRA_NAMES) {
-                if (words.contains(' ' + extra + ' ')) {
+        String words = null;
+        for (String entry : rules.names) {
+            if (entry.length() >= 5) {
+                if (normalized.contains(entry)) {
+                    return true;
+                }
+            } else {
+                // A short name such as "pin" or "pan" must be the whole name or a whole word: "shipping" is not "pin".
+                if (words == null) {
+                    words = ' ' + words(name) + ' ';
+                }
+                if (normalized.equals(entry) || words.contains(' ' + entry + ' ')) {
                     return true;
                 }
             }
         }
-        for (String fragment : FRAGMENTS) {
-            if (normalized.contains(fragment)) {
-                return true;
+        if (!EXTRA_NAMES.isEmpty()) {
+            if (words == null) {
+                words = ' ' + words(name) + ' ';
+            }
+            for (String extra : EXTRA_NAMES) {
+                if (words.contains(' ' + extra + ' ')) {
+                    return true;
+                }
             }
         }
         return false;
@@ -202,15 +311,31 @@ final class Masking {
         if (text.length() < 6) {
             return text;
         }
-        if (personal && PHONE_ALONE.matcher(text.trim()).matches()) {
+        Rules now = rules;
+        boolean phone = personal && now.phone;
+        boolean email = personal && now.email;
+        if (phone && PHONE_ALONE.matcher(text.trim()).matches()) {
             return MASK;
         }
-        String result = URL_LOGIN.matcher(JWT.matcher(text).replaceAll(MASK)).replaceAll(Matcher.quoteReplacement(MASK));
-        if (personal) {
+        String result = text;
+        if (now.token) {
+            result = JWT.matcher(result).replaceAll(MASK);
+        }
+        if (now.urlLogin) {
+            result = URL_LOGIN.matcher(result).replaceAll(Matcher.quoteReplacement(MASK));
+        }
+        if (email) {
             result = EMAIL.matcher(result).replaceAll(MASK);
+        }
+        if (phone) {
             result = PHONE_IN_TEXT.matcher(result).replaceAll(MASK);
         }
-        result = BEARER.matcher(result).replaceAll("$1 " + MASK);
+        if (now.token) {
+            result = BEARER.matcher(result).replaceAll("$1 " + MASK);
+        }
+        if (!now.card) {
+            return result;
+        }
         Matcher cards = CARD.matcher(result);
         StringBuilder out = null;
         while (cards.find()) {

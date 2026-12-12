@@ -211,14 +211,14 @@ public final class LupaRuntime {
         StringBuilder text = new StringBuilder();
         if (probe.expressions.isEmpty()) {
             for (int i = 0; i < names.length; i++) {
-                append(text, names[i], Masking.hidden(names[i]) ? Masking.MASK : ValueFormatter.format(values[i]));
+                append(text, names[i], Masking.hidden(names[i]) ? Masking.MASK : ValueFormatter.formatFull(values[i]));
             }
             if (names.length == 0) {
                 text.append("(no local variables visible)");
             }
         } else {
             for (ValuePath path : probe.paths) {
-                append(text, path.text, path.hidden() ? Masking.MASK : ValueFormatter.format(path.read(names, values)));
+                append(text, path.text, path.hidden() ? Masking.MASK : ValueFormatter.formatFull(path.read(names, values)));
             }
         }
         return text.toString();

@@ -87,4 +87,20 @@ class MaskingTest {
             assertEquals(text, Masking.scrub(text));
         }
     }
+
+    @Test
+    void rulesFromTheServerReplaceTheStartingOnes() {
+        assertTrue(Masking.sensitive("userEmailToken"));
+        assertEquals("write to ***", Masking.scrub("write to ana@example.com"));
+        java.util.Map<String, Object> shapes = new java.util.HashMap<>();
+        shapes.put("email", Boolean.FALSE);
+        Masking.apply(java.util.Map.of("version", 2, "names", List.of("salary"), "shapes", shapes));
+        assertTrue(Masking.sensitive("monthly_salary"));
+        assertFalse(Masking.sensitive("password"));
+        assertEquals("write to ana@example.com", Masking.scrub("write to ana@example.com"));
+        assertEquals(2, Masking.rulesVersion());
+        Masking.reset();
+        assertEquals(0, Masking.rulesVersion());
+        assertEquals("write to ***", Masking.scrub("write to ana@example.com"));
+    }
 }

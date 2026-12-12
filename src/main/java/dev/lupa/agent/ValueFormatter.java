@@ -19,6 +19,42 @@ final class ValueFormatter {
     private static final int MAX_FIELDS = 12;
     private static final int MAX_ELEMENTS = 5;
 
+    // A watch the person set on purpose is read in full: more fields, more elements, deeper objects.
+    // Requests and errors that happen all the time keep the small limits above.
+    private static final int FULL_TEXT = 2000;
+    private static final int FULL_VALUE = 30000;
+    private static final int FULL_FIELDS = 300;
+    private static final int FULL_ELEMENTS = 100;
+    private static final int FULL_DEPTH = 3;
+    private static final ThreadLocal<Boolean> FULL = new ThreadLocal<>();
+
+    private static boolean full() {
+        return Boolean.TRUE.equals(FULL.get());
+    }
+
+    private static int maxText() {
+        return full() ? FULL_TEXT : MAX_TEXT;
+    }
+
+    private static int maxFields() {
+        return full() ? FULL_FIELDS : MAX_FIELDS;
+    }
+
+    private static int maxElements() {
+        return full() ? FULL_ELEMENTS : MAX_ELEMENTS;
+    }
+
+    /** The value with everything a watch is meant to show, within bounds that keep one hit small enough to send. */
+    static String formatFull(Object value) {
+        FULL.set(Boolean.TRUE);
+        try {
+            String text = format(value, FULL_DEPTH);
+            return text.length() <= FULL_VALUE ? text : text.substring(0, FULL_VALUE) + "...";
+        } finally {
+            FULL.remove();
+        }
+    }
+
     private ValueFormatter() {
     }
 
@@ -94,8 +130,8 @@ final class ValueFormatter {
             text.append(map ? '{' : '[');
             int shown = 0;
             for (Object element : map ? ((Map<?, ?>) container).entrySet() : (Collection<?>) container) {
-                if (shown == MAX_ELEMENTS) {
-                    text.append(", ...");
+                if (shown == maxElements()) {
+                    text.append(", ... +").append(size - shown).append(" more");
                     break;
                 }
                 if (shown++ > 0) {
@@ -140,16 +176,29 @@ final class ValueFormatter {
             return text.toString();
         }
         text.append('{');
-        for (int i = 0; i < Math.min(length, MAX_ELEMENTS); i++) {
+        for (int i = 0; i < Math.min(length, maxElements()); i++) {
             if (i > 0) {
                 text.append(", ");
             }
             text.append(format(Array.get(array, i), depth - 1));
         }
-        if (length > MAX_ELEMENTS) {
-            text.append(", ...");
+        if (length > maxElements()) {
+            text.append(", ... +").append(length - maxElements()).append(" more");
         }
         return text.append('}').toString();
+    }
+
+    /** How many instance fields the object has in all, so a cut-off list can say how much it left out. */
+    private static int fieldCount(Object value) {
+        int total = 0;
+        for (Class<?> type = value.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
+            for (Field field : type.getDeclaredFields()) {
+                if (!Modifier.isStatic(field.getModifiers()) && !field.isSynthetic()) {
+                    total++;
+                }
+            }
+        }
+        return total;
     }
 
     private static String formatFields(Object value, int depth) {
@@ -160,8 +209,8 @@ final class ValueFormatter {
                 if (Modifier.isStatic(field.getModifiers()) || field.isSynthetic()) {
                     continue;
                 }
-                if (count == MAX_FIELDS) {
-                    return text.append(", ...}").toString();
+                if (count == maxFields()) {
+                    return text.append(", ... +").append(fieldCount(value) - maxFields()).append(" more}").toString();
                 }
                 if (count++ > 0) {
                     text.append(", ");
@@ -184,7 +233,8 @@ final class ValueFormatter {
     }
 
     private static String clip(String text) {
-        return text.length() <= MAX_TEXT ? text : text.substring(0, MAX_TEXT) + "...";
+        int limit = maxText();
+        return text.length() <= limit ? text : text.substring(0, limit) + "...";
     }
 
     /** Placeholder for a value that could not be read. */

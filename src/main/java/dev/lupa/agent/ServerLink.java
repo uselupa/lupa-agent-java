@@ -28,6 +28,7 @@ final class ServerLink implements Runnable {
 
     private static final long INTERVAL_MILLIS = 2000;
     private static final int MAX_EVENTS_PER_SYNC = 200;
+    private static final int MAX_SYNC_TEXT = 600_000;
 
     private final ProbeRegistry registry;
     private final ProbeService service;
@@ -166,10 +167,13 @@ final class ServerLink implements Runnable {
         }
         List<Object> events = new ArrayList<>();
         long lastSequence = sentSequence;
+        int budget = 0;
         for (LupaRuntime.Event event : LupaRuntime.eventsAfter(sentSequence)) {
-            if (events.size() == MAX_EVENTS_PER_SYNC) {
+            // Full values can be large: keep one sync under the server's limit, the rest goes in the next.
+            if (events.size() == MAX_EVENTS_PER_SYNC || (!events.isEmpty() && budget + event.text.length() > MAX_SYNC_TEXT)) {
                 break;
             }
+            budget += event.text.length();
             lastSequence = event.sequence;
             String serverId = serverByLocalId.get(event.probeId);
             if (serverId != null) { // events of probes set locally stay on this machine
@@ -177,7 +181,7 @@ final class ServerLink implements Runnable {
             }
         }
         Map<String, Object> request = Json.object("agent", agentId, "app", app, "host", hostName(),
-                "pid", ProcessHandle.current().pid(), "probes", probes, "events", events);
+                "pid", ProcessHandle.current().pid(), "probes", probes, "events", events, "masking", Masking.rulesVersion());
         String commit = commit();
         if (!commit.isEmpty()) {
             request.put("commit", commit);
@@ -213,6 +217,11 @@ final class ServerLink implements Runnable {
         }
         if (response.get("perMinute") instanceof Number) {
             RequestHook.perMinute = Math.max(1, ((Number) response.get("perMinute")).intValue());
+        }
+        if (response.get("masking") instanceof java.util.Map) {
+            @SuppressWarnings("unchecked")
+            java.util.Map<String, Object> rules = (java.util.Map<String, Object>) response.get("masking");
+            Masking.apply(rules);
         }
         Trace.apply(response.get("trace"));
         if (response.get("capture") instanceof Boolean) {
