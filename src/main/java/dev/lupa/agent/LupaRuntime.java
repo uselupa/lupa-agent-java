@@ -57,7 +57,9 @@ public final class LupaRuntime {
         try {
             ProbeRegistry current = registry;
             int at = probeId.indexOf('@');
-            int line = at < 0 ? 0 : Integer.parseInt(probeId.substring(at + 1));
+            // "p1@12L": the line ran inside the body of a lambda, not in the method that holds the lambda
+            boolean inLambda = at >= 0 && probeId.endsWith("L");
+            int line = at < 0 ? 0 : Integer.parseInt(probeId.substring(at + 1, inLambda ? probeId.length() - 1 : probeId.length()));
             Probe probe = current == null ? null : current.get(at < 0 ? probeId : probeId.substring(0, at));
             if (probe == null) {
                 return;
@@ -82,8 +84,9 @@ public final class LupaRuntime {
                 return;
             }
             String text = render(probe, names, values);
-            record(new Event(Instant.now().toString(), probe.id, probe.locationAt(line), text));
-            print("[lupa] " + probe.locationAt(line) + "  " + text);
+            String where = inLambda ? Probe.simpleName(probe.className) + ".lambda:" + line : probe.locationAt(line);
+            record(new Event(Instant.now().toString(), probe.id, where, text));
+            print("[lupa] " + where + "  " + text);
         } catch (Throwable ignored) {
             // swallow: the application must keep running exactly as before
         } finally {

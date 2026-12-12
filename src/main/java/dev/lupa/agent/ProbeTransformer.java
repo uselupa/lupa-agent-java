@@ -247,11 +247,19 @@ final class ProbeTransformer implements ClassFileTransformer {
         }
         int placed = 0;
         for (int line : lines) {
+            boolean counted = false;
+            boolean outer = false;
             for (MethodNode method : classNode.methods) {
-                if (inject(method, probe, line)) {
-                    placed++;
-                    break;
+                boolean lambda = method.name.startsWith("lambda$");
+                // A lambda written on the line that calls it has the same line number as that line: the
+                // body gets its own report (marked as the lambda's), so the screen can tell whether it ran.
+                if ((lambda || !outer) && inject(method, probe, line)) {
+                    counted = true;
+                    outer |= !lambda;
                 }
+            }
+            if (counted) {
+                placed++;
             }
         }
         return placed;
@@ -289,7 +297,7 @@ final class ProbeTransformer implements ClassFileTransformer {
                     return false;
                 }
                 List<LocalVariableNode> visible = localsInScope(method, first);
-                instructions.insertBefore(first, reportingCode(probe, line, visible));
+                instructions.insertBefore(first, reportingCode(probe, line, visible, method.name.startsWith("lambda$")));
                 return true;
             }
         }
@@ -316,10 +324,10 @@ final class ProbeTransformer implements ClassFileTransformer {
         return visible;
     }
 
-    private static InsnList reportingCode(Probe probe, int line, List<LocalVariableNode> locals) {
+    private static InsnList reportingCode(Probe probe, int line, List<LocalVariableNode> locals, boolean inLambda) {
         InsnList code = new InsnList();
         // The line travels with the id, so a hit can say where it really happened.
-        code.add(new LdcInsnNode(probe.id + "@" + line));
+        code.add(new LdcInsnNode(probe.id + "@" + line + (inLambda ? "L" : "")));
 
         code.add(pushInt(locals.size()));
         code.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/String"));
