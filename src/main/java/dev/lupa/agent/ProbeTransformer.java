@@ -314,7 +314,7 @@ final class ProbeTransformer implements ClassFileTransformer {
         boolean constructor = "<init>".equals(method.name);
         for (LocalVariableNode local : method.localVariables) {
             // "this" is not usable in a constructor until the super constructor has run.
-            if (constructor && local.index == 0) {
+            if ((constructor && local.index == 0) || madeByCompiler(local.name)) {
                 continue;
             }
             if (instructions.indexOf(local.start) <= position && position < instructions.indexOf(local.end)) {
@@ -322,6 +322,15 @@ final class ProbeTransformer implements ClassFileTransformer {
             }
         }
         return visible;
+    }
+
+    /**
+     * Helper variables that the Kotlin compiler adds where it copies in an inline function such as map or let:
+     * "$i$f$map", "$i$a$-let-MainKt$total$1", "destination$iv$iv". Nobody wrote them, and they bury the others.
+     * "$this$apply" stays: it is the object that "this" means inside the block.
+     */
+    static boolean madeByCompiler(String variable) {
+        return variable.startsWith("$i$") || variable.endsWith("$iv");
     }
 
     private static InsnList reportingCode(Probe probe, int line, List<LocalVariableNode> locals, boolean inLambda) {

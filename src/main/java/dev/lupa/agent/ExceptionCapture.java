@@ -120,7 +120,8 @@ final class ExceptionCapture {
         if (method.localVariables != null) {
             for (LocalVariableNode local : method.localVariables) {
                 char kind = kind(Type.getType(local.desc));
-                if (captured.size() == MAX_VARIABLES || !readable(kinds, mixed, local.index, kind)) {
+                if (captured.size() == MAX_VARIABLES || ProbeTransformer.madeByCompiler(local.name)
+                        || !readable(kinds, mixed, local.index, kind)) {
                     continue;
                 }
                 int[] range = lineRange(lines, instructions.indexOf(local.start), instructions.indexOf(local.end));
