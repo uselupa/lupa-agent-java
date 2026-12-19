@@ -73,6 +73,17 @@ class ValuePathAndConditionTest {
     }
 
     @Test
+    void capturedVariablesCanBeReadByTheirSourceName() {
+        double v = 3.5;
+        Object rule = new Object() {
+            double apply(double i) {
+                return i * v;
+            }
+        };
+        assertEquals(3.5, ValuePath.parse("rule.v").read(new String[] {"rule"}, new Object[] {rule}));
+    }
+
+    @Test
     void aPathThroughNullIsNull() {
         assertNull(read("order.coupon.code"));
         assertTrue(holds("order.coupon.code == null"));

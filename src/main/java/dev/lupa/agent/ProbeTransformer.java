@@ -12,6 +12,8 @@ import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.JSRInlinerAdapter;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
 import org.objectweb.asm.tree.IntInsnNode;
@@ -87,7 +89,7 @@ final class ProbeTransformer implements ClassFileTransformer {
                 // no code of its own. The watch then goes on the next line that has.
                 int line = lineWithCode(classNode, probe.line);
                 for (MethodNode method : classNode.methods) {
-                    if (line > 0 && inject(method, probe, line)) {
+                    if (line > 0 && inject(classNode, method, probe, line)) {
                         placed = true;
                         problem = method.localVariables == null || method.localVariables.isEmpty()
                                 ? "class has no local variable names (compile with -g)"
@@ -103,7 +105,7 @@ final class ProbeTransformer implements ClassFileTransformer {
                 boolean named = false;
                 inlineSubroutines(classNode);
                 for (MethodNode method : classNode.methods) {
-                    if (ExceptionCapture.wrap(className, method)) {
+                    if (ExceptionCapture.wrap(className, method, capturedFields(classNode))) {
                         wrapped++;
                         named |= method.localVariables != null && !method.localVariables.isEmpty();
                     }
@@ -253,7 +255,7 @@ final class ProbeTransformer implements ClassFileTransformer {
                 boolean lambda = method.name.startsWith("lambda$");
                 // A lambda written on the line that calls it has the same line number as that line: the
                 // body gets its own report (marked as the lambda's), so the screen can tell whether it ran.
-                if ((lambda || !outer) && inject(method, probe, line)) {
+                if ((lambda || !outer) && inject(classNode, method, probe, line)) {
                     counted = true;
                     outer |= !lambda;
                 }
@@ -282,7 +284,7 @@ final class ProbeTransformer implements ClassFileTransformer {
     }
 
     /** Inserts the reporting call at the first instruction of the probe's line. Returns false if the line is not in this method. */
-    private static boolean inject(MethodNode method, Probe probe, int line) {
+    private static boolean inject(ClassNode classNode, MethodNode method, Probe probe, int line) {
         InsnList instructions = method.instructions;
         for (AbstractInsnNode node = instructions.getFirst(); node != null; node = node.getNext()) {
             if (node instanceof LineNumberNode && ((LineNumberNode) node).line == line) {
@@ -297,7 +299,9 @@ final class ProbeTransformer implements ClassFileTransformer {
                     return false;
                 }
                 List<LocalVariableNode> visible = localsInScope(method, first);
-                instructions.insertBefore(first, reportingCode(probe, line, visible, method.name.startsWith("lambda$")));
+                instructions.insertBefore(first,
+                        reportingCode(probe, line, visible, capturedInScope(classNode, method, visible),
+                                classNode.name, method.name.startsWith("lambda$")));
                 return true;
             }
         }
@@ -324,12 +328,57 @@ final class ProbeTransformer implements ClassFileTransformer {
         return visible;
     }
 
-    private static InsnList reportingCode(Probe probe, int line, List<LocalVariableNode> locals, boolean inLambda) {
+    /**
+     * The synthetic fields of a class that hold variables captured from the method around it, such
+     * as {@code val$v} in an anonymous class. A line inside such a class reads the variable through
+     * the field, not through a local slot, so the local variable table never mentions it.
+     */
+    static List<FieldNode> capturedFields(ClassNode classNode) {
+        List<FieldNode> captured = new ArrayList<>();
+        if (classNode.fields == null) {
+            return captured;
+        }
+        for (FieldNode field : classNode.fields) {
+            if ((field.access & Opcodes.ACC_STATIC) == 0 && (field.access & Opcodes.ACC_SYNTHETIC) != 0
+                    && ValueFormatter.capturedName(field.name) != null) {
+                captured.add(field);
+            }
+        }
+        return captured;
+    }
+
+    /**
+     * The captured variables a line can read as its own: those of an instance method that no visible
+     * local variable shadows. A constructor is left out because "this" cannot be used freely there,
+     * as with the "this" local itself.
+     */
+    private static List<FieldNode> capturedInScope(
+            ClassNode classNode, MethodNode method, List<LocalVariableNode> visible) {
+        List<FieldNode> captured = new ArrayList<>();
+        if ((method.access & Opcodes.ACC_STATIC) != 0 || "<init>".equals(method.name)
+                || "<clinit>".equals(method.name)) {
+            return captured;
+        }
+        java.util.Set<String> localNames = new java.util.HashSet<>();
+        for (LocalVariableNode local : visible) {
+            localNames.add(local.name);
+        }
+        for (FieldNode field : capturedFields(classNode)) {
+            if (!localNames.contains(ValueFormatter.capturedName(field.name))) {
+                captured.add(field);
+            }
+        }
+        return captured;
+    }
+
+    private static InsnList reportingCode(Probe probe, int line, List<LocalVariableNode> locals,
+                                          List<FieldNode> captured, String owner, boolean inLambda) {
+        int total = locals.size() + captured.size();
         InsnList code = new InsnList();
         // The line travels with the id, so a hit can say where it really happened.
         code.add(new LdcInsnNode(probe.id + "@" + line + (inLambda ? "L" : "")));
 
-        code.add(pushInt(locals.size()));
+        code.add(pushInt(total));
         code.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/String"));
         for (int i = 0; i < locals.size(); i++) {
             code.add(new InsnNode(Opcodes.DUP));
@@ -337,8 +386,14 @@ final class ProbeTransformer implements ClassFileTransformer {
             code.add(new LdcInsnNode(locals.get(i).name));
             code.add(new InsnNode(Opcodes.AASTORE));
         }
+        for (int i = 0; i < captured.size(); i++) {
+            code.add(new InsnNode(Opcodes.DUP));
+            code.add(pushInt(locals.size() + i));
+            code.add(new LdcInsnNode(ValueFormatter.capturedName(captured.get(i).name)));
+            code.add(new InsnNode(Opcodes.AASTORE));
+        }
 
-        code.add(pushInt(locals.size()));
+        code.add(pushInt(total));
         code.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object"));
         for (int i = 0; i < locals.size(); i++) {
             LocalVariableNode local = locals.get(i);
@@ -346,6 +401,16 @@ final class ProbeTransformer implements ClassFileTransformer {
             code.add(new InsnNode(Opcodes.DUP));
             code.add(pushInt(i));
             code.add(new VarInsnNode(type.getOpcode(Opcodes.ILOAD), local.index));
+            box(code, type);
+            code.add(new InsnNode(Opcodes.AASTORE));
+        }
+        for (int i = 0; i < captured.size(); i++) {
+            FieldNode field = captured.get(i);
+            Type type = Type.getType(field.desc);
+            code.add(new InsnNode(Opcodes.DUP));
+            code.add(pushInt(locals.size() + i));
+            code.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            code.add(new FieldInsnNode(Opcodes.GETFIELD, owner, field.name, field.desc));
             box(code, type);
             code.add(new InsnNode(Opcodes.AASTORE));
         }

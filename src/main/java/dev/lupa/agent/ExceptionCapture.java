@@ -11,6 +11,8 @@ import java.util.TreeMap;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
+import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.IincInsnNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
@@ -47,7 +49,7 @@ final class ExceptionCapture {
     }
 
     /** Returns false if the method has no code to wrap (abstract, native, bridge, static initializer). */
-    static boolean wrap(String className, MethodNode method) {
+    static boolean wrap(String className, MethodNode method, List<FieldNode> capturedFields) {
         int skipped = Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE | Opcodes.ACC_BRIDGE;
         if ((method.access & skipped) != 0 || "<clinit>".equals(method.name) || method.instructions.size() == 0) {
             return false;
@@ -135,6 +137,31 @@ final class ExceptionCapture {
             }
         }
 
+        // Variables an anonymous or local class captured from the method around it are not locals of
+        // this method: they are read from the synthetic fields that hold them, on "this". They are
+        // alive for the whole method, and left out when a local of this method shadows the name.
+        List<FieldNode> capturedVars = new ArrayList<>();
+        if ((method.access & Opcodes.ACC_STATIC) == 0 && capturedFields != null) {
+            Set<String> localNames = new HashSet<>();
+            if (method.localVariables != null) {
+                for (LocalVariableNode local : method.localVariables) {
+                    localNames.add(local.name);
+                }
+            }
+            for (FieldNode field : capturedFields) {
+                String source = ValueFormatter.capturedName(field.name);
+                if (source == null || localNames.contains(source)
+                        || captured.size() + capturedVars.size() == MAX_VARIABLES) {
+                    continue;
+                }
+                if (meta.length() > 0) {
+                    meta.append(';');
+                }
+                meta.append(source).append("|0|0");
+                capturedVars.add(field);
+            }
+        }
+
         // 3. Give those slots a value on entry, then open the guarded range.
         LabelNode start = new LabelNode();
         LabelNode end = new LabelNode();
@@ -169,7 +196,7 @@ final class ExceptionCapture {
         tail.add(new LdcInsnNode(className));
         tail.add(new LdcInsnNode(method.name));
         tail.add(new LdcInsnNode(meta.toString()));
-        tail.add(ProbeTransformer.pushInt(captured.size()));
+        tail.add(ProbeTransformer.pushInt(captured.size() + capturedVars.size()));
         tail.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object"));
         for (int i = 0; i < captured.size(); i++) {
             LocalVariableNode local = captured.get(i);
@@ -177,6 +204,16 @@ final class ExceptionCapture {
             tail.add(new InsnNode(Opcodes.DUP));
             tail.add(ProbeTransformer.pushInt(i));
             tail.add(new VarInsnNode(type.getOpcode(Opcodes.ILOAD), local.index));
+            ProbeTransformer.box(tail, type);
+            tail.add(new InsnNode(Opcodes.AASTORE));
+        }
+        for (int i = 0; i < capturedVars.size(); i++) {
+            FieldNode field = capturedVars.get(i);
+            Type type = Type.getType(field.desc);
+            tail.add(new InsnNode(Opcodes.DUP));
+            tail.add(ProbeTransformer.pushInt(captured.size() + i));
+            tail.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            tail.add(new FieldInsnNode(Opcodes.GETFIELD, className.replace('.', '/'), field.name, field.desc));
             ProbeTransformer.box(tail, type);
             tail.add(new InsnNode(Opcodes.AASTORE));
         }

@@ -188,12 +188,24 @@ final class ValueFormatter {
         return text.append('}').toString();
     }
 
+    /**
+     * The name a captured variable has in the source it was written in, for the synthetic field a
+     * compiler such as javac keeps it in: {@code val$v} holds the variable {@code v} captured by an
+     * anonymous or local class from the method around it. Null for every other field name.
+     */
+    static String capturedName(String fieldName) {
+        if (fieldName.startsWith("val$") && fieldName.length() > 4 && Character.isJavaIdentifierStart(fieldName.charAt(4))) {
+            return fieldName.substring(4);
+        }
+        return null;
+    }
+
     /** How many instance fields the object has in all, so a cut-off list can say how much it left out. */
     private static int fieldCount(Object value) {
         int total = 0;
         for (Class<?> type = value.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
             for (Field field : type.getDeclaredFields()) {
-                if (!Modifier.isStatic(field.getModifiers()) && !field.isSynthetic()) {
+                if (shown(field)) {
                     total++;
                 }
             }
@@ -201,12 +213,18 @@ final class ValueFormatter {
         return total;
     }
 
+    /** Instance fields worth showing: ordinary fields, and synthetic fields holding a captured variable. */
+    private static boolean shown(Field field) {
+        return !Modifier.isStatic(field.getModifiers())
+                && (!field.isSynthetic() || capturedName(field.getName()) != null);
+    }
+
     private static String formatFields(Object value, int depth) {
         StringBuilder text = new StringBuilder(value.getClass().getSimpleName()).append('{');
         int count = 0;
         for (Class<?> type = value.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
             for (Field field : type.getDeclaredFields()) {
-                if (Modifier.isStatic(field.getModifiers()) || field.isSynthetic()) {
+                if (!shown(field)) {
                     continue;
                 }
                 if (count == maxFields()) {
@@ -215,7 +233,9 @@ final class ValueFormatter {
                 if (count++ > 0) {
                     text.append(", ");
                 }
-                text.append(field.getName()).append('=').append(Masking.hidden(field.getName())
+                String captured = capturedName(field.getName());
+                String name = field.isSynthetic() && captured != null ? captured : field.getName();
+                text.append(name).append('=').append(Masking.hidden(name)
                         ? Masking.MASK : format(read(field, value), depth - 1));
             }
         }

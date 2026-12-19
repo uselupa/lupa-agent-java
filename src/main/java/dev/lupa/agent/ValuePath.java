@@ -105,6 +105,20 @@ final class ValuePath {
                 // keep looking in the superclass
             }
         }
+        // A variable an anonymous or local class captured is kept in a synthetic val$name field;
+        // in the source it is read by its own name, so a path may use that name too.
+        if (ValueFormatter.capturedName(name) == null) {
+            for (Class<?> type = owner.getClass(); type != null; type = type.getSuperclass()) {
+                try {
+                    Field field = type.getDeclaredField("val$" + name);
+                    if (field.isSynthetic()) {
+                        return ValueFormatter.read(field, owner);
+                    }
+                } catch (NoSuchFieldException notHere) {
+                    // keep looking in the superclass
+                }
+            }
+        }
         return new Missing("<no field '" + name + "' in " + owner.getClass().getSimpleName() + ">");
     }
 
