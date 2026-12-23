@@ -42,6 +42,10 @@ public final class Probe {
     private volatile String note = "";
     /** A hint about why nothing is captured, for example a condition that can never match; shown with the note. */
     private volatile String warning = "";
+    /** Said while nothing is captured: the watched method was already running when the watch was set. */
+    private volatile String alreadyRunning = "";
+    private volatile boolean settled;
+    private final java.util.Set<Place> methods = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     public Probe(String id, Kind kind, String className, int line, List<ValuePath> paths, Condition condition,
                  int maxHits, int maxPerSecond, long ttlSeconds) {
@@ -93,7 +97,60 @@ public final class Probe {
 
     public int hits() { return Math.min(hits.get(), maxHits); }
     public Status status() { return status; }
-    public String note() { return warning.isEmpty() ? note : note.isEmpty() ? warning : note + "; " + warning; }
+    public String note() {
+        StringBuilder text = new StringBuilder(note);
+        for (String more : new String[] {warning, hits.get() == 0 ? alreadyRunning : ""}) {
+            if (!more.isEmpty()) {
+                text.append(text.length() == 0 ? "" : "; ").append(more);
+            }
+        }
+        return text.toString();
+    }
+
+    /** Remembers a method that holds a watched line, with its first and last source line. */
+    void placedIn(String method, int[] lines) {
+        if (lines != null) {
+            methods.add(new Place(method, lines[0], lines[1]));
+        }
+    }
+
+    /**
+     * Called once, when the watch is in place, with the stacks as they were just before. The JVM goes on running
+     * the old code in a call that has already started, so a watch inside a loop that never ends would stay silent
+     * for ever. This cannot be changed from outside, but it can be said.
+     */
+    void checkRunning(java.util.Collection<StackTraceElement[]> stacks) {
+        if (settled || status != Status.ACTIVE || kind != Kind.LINE) {
+            return;
+        }
+        settled = true;
+        for (StackTraceElement[] stack : stacks) {
+            for (StackTraceElement frame : stack) {
+                for (Place place : methods) {
+                    if (frame.getClassName().equals(className) && frame.getMethodName().equals(place.method)
+                            && frame.getLineNumber() >= place.first && frame.getLineNumber() <= place.last) {
+                        alreadyRunning = "the method " + place.method + " is running now; the watch starts at its next call";
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    boolean settled() { return settled; }
+
+    /** A method that holds a watched line. */
+    private static final class Place {
+        final String method;
+        final int first;
+        final int last;
+
+        Place(String method, int first, int last) {
+            this.method = method;
+            this.first = first;
+            this.last = last;
+        }
+    }
 
     boolean hasWarning() { return !warning.isEmpty(); }
 

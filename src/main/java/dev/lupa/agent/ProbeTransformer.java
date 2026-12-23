@@ -281,27 +281,25 @@ final class ProbeTransformer implements ClassFileTransformer {
         return best;
     }
 
-    /** Inserts the reporting call at the first instruction of the probe's line. Returns false if the line is not in this method. */
+    /**
+     * Inserts the reporting call at the first instruction of the probe's line. Returns false if the line is not in this method.
+     * The compiler copies the body of a finally block to every way out of the try, so a line can have several places;
+     * each of them reports, see {@link LineEntries}.
+     */
     private static boolean inject(MethodNode method, Probe probe, int line) {
-        InsnList instructions = method.instructions;
-        for (AbstractInsnNode node = instructions.getFirst(); node != null; node = node.getNext()) {
-            if (node instanceof LineNumberNode && ((LineNumberNode) node).line == line) {
-                // A stack map frame may sit between the line marker and the first instruction of the
-                // line. It has to stay attached to the jump target, so skip ahead to the first real
-                // instruction and insert in front of that.
-                AbstractInsnNode first = node.getNext();
-                while (first != null && first.getOpcode() == -1) {
-                    first = first.getNext();
-                }
-                if (first == null) {
-                    return false;
-                }
-                List<LocalVariableNode> visible = localsInScope(method, first);
-                instructions.insertBefore(first, reportingCode(probe, line, visible, method.name.startsWith("lambda$")));
-                return true;
-            }
+        List<AbstractInsnNode> places = LineEntries.of(method, line);
+        // The variables in scope are read off before anything is inserted: inserting moves positions.
+        List<List<LocalVariableNode>> visible = new ArrayList<>();
+        for (AbstractInsnNode place : places) {
+            visible.add(localsInScope(method, place));
         }
-        return false;
+        for (int i = 0; i < places.size(); i++) {
+            method.instructions.insertBefore(places.get(i), reportingCode(probe, line, visible.get(i), method.name.startsWith("lambda$")));
+        }
+        if (!places.isEmpty()) {
+            probe.placedIn(method.name, LineEntries.range(method));
+        }
+        return !places.isEmpty();
     }
 
     private static List<LocalVariableNode> localsInScope(MethodNode method, AbstractInsnNode at) {

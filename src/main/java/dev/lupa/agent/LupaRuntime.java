@@ -383,6 +383,15 @@ public final class LupaRuntime {
         if (inst == null) {
             return 0;
         }
+        // Watches that are new in this class: afterwards they are told if their method was already running.
+        ProbeRegistry current = registry;
+        List<Probe> fresh = new ArrayList<>();
+        for (Probe probe : current == null ? List.<Probe>of() : current.activeFor(className)) {
+            if (!probe.settled() && !probe.internal && probe.kind == Probe.Kind.LINE) {
+                fresh.add(probe);
+            }
+        }
+        java.util.Collection<StackTraceElement[]> before = fresh.isEmpty() ? List.of() : Thread.getAllStackTraces().values();
         int count = 0;
         for (Class<?> loaded : inst.getAllLoadedClasses()) {
             if (loaded.getName().equals(className) && inst.isModifiableClass(loaded)) {
@@ -393,6 +402,9 @@ public final class LupaRuntime {
                 }
                 count++;
             }
+        }
+        for (Probe probe : fresh) {
+            probe.checkRunning(before);
         }
         return count;
     }

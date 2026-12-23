@@ -236,6 +236,10 @@ final class ServerLink implements Runnable {
         if (classes != null) {
             classesSent = classes.size();
         }
+        if (Boolean.TRUE.equals(response.get("sendClasses"))) {
+            classesSent = -1; // the server has no names for this application, for example after its restart
+            syncs = 0;
+        }
         for (Object name : Json.list(response, "describe")) {
             if (outlines.size() < 5 && String.valueOf(name).matches("[\\w.$]{1,200}")) {
                 outlines.add(LupaRuntime.outline(String.valueOf(name)));
