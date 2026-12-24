@@ -12,9 +12,11 @@ import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.JSRInlinerAdapter;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FrameNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
 import org.objectweb.asm.tree.IntInsnNode;
+import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.LineNumberNode;
 import org.objectweb.asm.tree.LocalVariableNode;
@@ -209,9 +211,9 @@ final class ProbeTransformer implements ClassFileTransformer {
         if (real < 8 || first == 0) {
             return false;
         }
-        org.objectweb.asm.tree.LabelNode start = new org.objectweb.asm.tree.LabelNode();
-        org.objectweb.asm.tree.LabelNode end = new org.objectweb.asm.tree.LabelNode();
-        org.objectweb.asm.tree.LabelNode handler = new org.objectweb.asm.tree.LabelNode();
+        LabelNode start = new LabelNode();
+        LabelNode end = new LabelNode();
+        LabelNode handler = new LabelNode();
         InsnList code = method.instructions;
         for (AbstractInsnNode node = code.getFirst(); node != null; node = node.getNext()) {
             int opcode = node.getOpcode();
@@ -306,11 +308,54 @@ final class ProbeTransformer implements ClassFileTransformer {
         String mark = (method.name.startsWith("lambda$") ? "L" : "") + (call >= 0 && calls.begins(method, line) ? "N" : "");
         for (int i = 0; i < places.size(); i++) {
             method.instructions.insertBefore(places.get(i), reportingCode(probe, line, visible.get(i), mark, call));
+            keepFramesOnNew(method, places.get(i));
         }
         if (!places.isEmpty()) {
             probe.placedIn(method.name, LineEntries.range(method));
         }
         return !places.isEmpty();
+    }
+
+    /**
+     * While the arguments of "new X(a ? b : c)" are worked out, the frames name the unfinished object by the position of its
+     * NEW instruction. When the line begins with that instruction, the position they name is the one of the line, and
+     * the report now stands between the two. The instruction gets a label of its own, and the frames name that one.
+     */
+    private static void keepFramesOnNew(MethodNode method, AbstractInsnNode place) {
+        if (place.getOpcode() != Opcodes.NEW) {
+            return;
+        }
+        LabelNode own = new LabelNode();
+        boolean named = false;
+        for (AbstractInsnNode node = method.instructions.getFirst(); node != null; node = node.getNext()) {
+            if (node instanceof FrameNode) {
+                named |= rename(((FrameNode) node).local, method, place, own);
+                named |= rename(((FrameNode) node).stack, method, place, own);
+            }
+        }
+        if (named) {
+            method.instructions.insertBefore(place, own);
+        }
+    }
+
+    /** The NEW instruction a frame means: the first one after its label. A report has none, so one in between does not matter. */
+    private static AbstractInsnNode nextNew(LabelNode label) {
+        AbstractInsnNode node = label;
+        while (node != null && node.getOpcode() != Opcodes.NEW) {
+            node = node.getNext();
+        }
+        return node;
+    }
+
+    private static boolean rename(List<Object> types, MethodNode method, AbstractInsnNode place, LabelNode own) {
+        boolean renamed = false;
+        for (int i = 0; types != null && i < types.size(); i++) {
+            if (types.get(i) instanceof LabelNode && nextNew((LabelNode) types.get(i)) == place) {
+                types.set(i, own);
+                renamed = true;
+            }
+        }
+        return renamed;
     }
 
     private static List<LocalVariableNode> localsInScope(MethodNode method, AbstractInsnNode at) {
