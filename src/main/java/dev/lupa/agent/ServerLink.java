@@ -177,7 +177,11 @@ final class ServerLink implements Runnable {
             lastSequence = event.sequence;
             String serverId = serverByLocalId.get(event.probeId);
             if (serverId != null) { // events of probes set locally stay on this machine
-                events.add(Json.object("time", event.time, "probe", serverId, "location", event.location, "text", event.text));
+                Map<String, Object> sent = Json.object("time", event.time, "probe", serverId, "location", event.location, "text", event.text);
+                if (event.run > 0) {
+                    sent.put("run", event.run);
+                }
+                events.add(sent);
             }
         }
         Map<String, Object> request = Json.object("agent", agentId, "app", app, "host", hostName(),

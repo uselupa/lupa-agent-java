@@ -7,10 +7,12 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Entry point called by instrumented application code. Everything here must be cheap and must
@@ -31,6 +33,11 @@ public final class LupaRuntime {
     private static final Map<String, Variable[]> VARIABLES = new ConcurrentHashMap<>();
     private static final ThreadLocal<InFlight> IN_FLIGHT = new ThreadLocal<>();
     private static final int MAX_MESSAGE = 200;
+    private static final AtomicLong RUNS = new AtomicLong();
+    private static final StackWalker STACK = StackWalker.getInstance();
+
+    /** For each method that hands work to a lambda, the call of it that reported last on this thread. */
+    private static final ThreadLocal<Map<String, Call>> LAST_CALLS = ThreadLocal.withInitial(LastCalls::new);
 
     private LupaRuntime() {
     }
@@ -48,8 +55,23 @@ public final class LupaRuntime {
         }
     }
 
+    /**
+     * Called from injected bytecode at the start of a method that a block watch covers. The answer stays in a variable
+     * of that call and comes back with every line it reports, so calls that run at the same time are told apart.
+     *
+     * @param place null, or "p1@handle" for a method whose lambdas are watched too, or ">p1@handle" for such a lambda
+     */
+    public static Object enter(String place) {
+        return new Call(place);
+    }
+
     /** Called from injected bytecode with the local variables visible at the probe's line. */
     public static void hit(String probeId, String[] names, Object[] values) {
+        hit(probeId, names, values, null);
+    }
+
+    /** The same for a line of a block, with what {@link #enter} gave to this call of the method. */
+    public static void hit(String probeId, String[] names, Object[] values, Object call) {
         if (REPORTING.get()) {
             return; // formatting a value must not re-enter a probe
         }
@@ -57,9 +79,14 @@ public final class LupaRuntime {
         try {
             ProbeRegistry current = registry;
             int at = probeId.indexOf('@');
+            int end = probeId.length();
+            // "p1@12N": the block is a part of the method, and passing this line begins it anew, as in the body of a loop
+            boolean begins = at >= 0 && probeId.endsWith("N");
+            end -= begins ? 1 : 0;
             // "p1@12L": the line ran inside the body of a lambda, not in the method that holds the lambda
-            boolean inLambda = at >= 0 && probeId.endsWith("L");
-            int line = at < 0 ? 0 : Integer.parseInt(probeId.substring(at + 1, inLambda ? probeId.length() - 1 : probeId.length()));
+            boolean inLambda = at >= 0 && probeId.charAt(end - 1) == 'L';
+            end -= inLambda ? 1 : 0;
+            int line = at < 0 ? 0 : Integer.parseInt(probeId.substring(at + 1, end));
             Probe probe = current == null ? null : current.get(at < 0 ? probeId : probeId.substring(0, at));
             if (probe == null) {
                 return;
@@ -67,6 +94,10 @@ public final class LupaRuntime {
             if (probe.trace) {
                 Trace.line(probe, line, names, values);
                 return;
+            }
+            Call inCall = call instanceof Call ? (Call) call : null;
+            if (inCall != null) {
+                inCall.reached(begins);
             }
             if (probe.condition != null && !probe.condition.holds(names, values)) {
                 if (!probe.hasWarning()) {
@@ -85,7 +116,7 @@ public final class LupaRuntime {
             }
             String text = render(probe, names, values);
             String where = inLambda ? Probe.simpleName(probe.className) + ".lambda:" + line : probe.locationAt(line);
-            record(new Event(Instant.now().toString(), probe.id, where, text));
+            record(new Event(Instant.now().toString(), probe.id, where, text, inCall == null ? 0 : inCall.run(probe.className)));
             print("[lupa] " + where + "  " + text);
         } catch (Throwable ignored) {
             // swallow: the application must keep running exactly as before
@@ -153,7 +184,7 @@ public final class LupaRuntime {
             String description = describe(exception);
             String location = Probe.simpleName(className) + '.' + methodName + (line > 0 ? ":" + line : "");
             record(new Event(Instant.now().toString(), probe.id, location,
-                    description + (text.length() > 0 ? " | " + text : "")));
+                    description + (text.length() > 0 ? " | " + text : ""), flight.run));
             if (first) {
                 print("[lupa] exception " + description);
             }
@@ -426,6 +457,7 @@ public final class LupaRuntime {
     private static final class InFlight {
         final WeakReference<Throwable> exception;
         final Map<String, Integer> seen = new HashMap<>();
+        final long run = RUNS.incrementAndGet();
 
         InFlight(Throwable exception) {
             this.exception = new WeakReference<>(exception);
@@ -438,12 +470,63 @@ public final class LupaRuntime {
         final String probeId;
         final String location;
         final String text;
+        final long run; // captures with the same number belong together; 0 when that is not known
 
-        Event(String time, String probeId, String location, String text) {
+        Event(String time, String probeId, String location, String text, long run) {
             this.time = time;
             this.probeId = probeId;
             this.location = location;
             this.text = text;
+            this.run = run;
+        }
+    }
+
+    /** One call of a method that a block watch covers. Only the thread that runs the call uses it. */
+    private static final class Call {
+        private final String place;
+        private long run;
+
+        Call(String place) {
+            this.place = place;
+        }
+
+        private boolean isLambda() {
+            return place != null && place.startsWith(">");
+        }
+
+        void reached(boolean begins) {
+            if (begins) {
+                run = 0;
+            }
+            if (place != null && !isLambda()) {
+                LAST_CALLS.get().put(place, this);
+            }
+        }
+
+        /** The number of this pass through the block. A lambda has the number of the call that is running it. */
+        long run(String className) {
+            if (run == 0) {
+                Call outer = isLambda() ? LAST_CALLS.get().get(place.substring(1)) : null;
+                run = outer != null && isRunning(className, place.substring(place.indexOf('@') + 1))
+                        ? outer.run(className) : RUNS.incrementAndGet();
+            }
+            return run;
+        }
+
+        /** A lambda may also run later or on another thread. Then nothing says which call it came from. */
+        private static boolean isRunning(String className, String methodName) {
+            return STACK.walk(frames -> frames.anyMatch(frame ->
+                    frame.getMethodName().equals(methodName) && frame.getClassName().equals(className)));
+        }
+    }
+
+    /** Threads of a pool live long, so what they remember has an end. */
+    private static final class LastCalls extends LinkedHashMap<String, Call> {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Call> eldest) {
+            return size() > 64;
         }
     }
 }

@@ -140,7 +140,11 @@ final class ControlServer {
             body.append("\n  {\"time\":\"").append(escape(event.time))
                     .append("\",\"probe\":\"").append(escape(event.probeId))
                     .append("\",\"location\":\"").append(escape(event.location))
-                    .append("\",\"text\":\"").append(escape(event.text)).append("\"}");
+                    .append("\",\"text\":\"").append(escape(event.text)).append('"');
+            if (event.run > 0) {
+                body.append(",\"run\":").append(event.run);
+            }
+            body.append('}');
         }
         respond(exchange, 200, body.append("\n]").toString());
     }

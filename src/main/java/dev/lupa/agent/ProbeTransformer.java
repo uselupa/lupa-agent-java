@@ -34,6 +34,7 @@ final class ProbeTransformer implements ClassFileTransformer {
 
     static final String RUNTIME = "dev/lupa/agent/LupaRuntime";
     private static final String HIT_DESCRIPTOR = "(Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/Object;)V";
+    private static final String HIT_IN_CALL_DESCRIPTOR = "(Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/Object;Ljava/lang/Object;)V";
 
     private final ProbeRegistry registry;
 
@@ -59,7 +60,9 @@ final class ProbeTransformer implements ClassFileTransformer {
         }
         try {
             ClassNode classNode = new ClassNode();
-            new ClassReader(classfileBuffer).accept(classNode, 0);
+            // A block watch adds a variable to the methods it covers, and the frames have to say so: they are read in full.
+            boolean block = probes.stream().anyMatch(probe -> probe.kind == Probe.Kind.LINE && probe.endLine > probe.line);
+            new ClassReader(classfileBuffer).accept(classNode, block ? ClassReader.EXPAND_FRAMES : 0);
 
             boolean changed = false;
             boolean watched = false;
@@ -87,7 +90,7 @@ final class ProbeTransformer implements ClassFileTransformer {
                 // no code of its own. The watch then goes on the next line that has.
                 int line = lineWithCode(classNode, probe.line);
                 for (MethodNode method : classNode.methods) {
-                    if (line > 0 && inject(method, probe, line)) {
+                    if (line > 0 && inject(method, probe, line, null)) {
                         placed = true;
                         problem = method.localVariables == null || method.localVariables.isEmpty()
                                 ? "class has no local variable names (compile with -g)"
@@ -245,6 +248,7 @@ final class ProbeTransformer implements ClassFileTransformer {
                 }
             }
         }
+        BlockCalls calls = probe.trace ? null : new BlockCalls(classNode, probe);
         int placed = 0;
         for (int line : lines) {
             boolean counted = false;
@@ -253,7 +257,7 @@ final class ProbeTransformer implements ClassFileTransformer {
                 boolean lambda = method.name.startsWith("lambda$");
                 // A lambda written on the line that calls it has the same line number as that line: the
                 // body gets its own report (marked as the lambda's), so the screen can tell whether it ran.
-                if ((lambda || !outer) && inject(method, probe, line)) {
+                if ((lambda || !outer) && inject(method, probe, line, calls)) {
                     counted = true;
                     outer |= !lambda;
                 }
@@ -261,6 +265,9 @@ final class ProbeTransformer implements ClassFileTransformer {
             if (counted) {
                 placed++;
             }
+        }
+        if (calls != null) {
+            calls.insertEntries();
         }
         return placed;
     }
@@ -285,16 +292,20 @@ final class ProbeTransformer implements ClassFileTransformer {
      * Inserts the reporting call at the first instruction of the probe's line. Returns false if the line is not in this method.
      * The compiler copies the body of a finally block to every way out of the try, so a line can have several places;
      * each of them reports, see {@link LineEntries}.
+     *
+     * @param calls tells the calls of the block's methods apart; null for a watch on one line
      */
-    private static boolean inject(MethodNode method, Probe probe, int line) {
+    private static boolean inject(MethodNode method, Probe probe, int line, BlockCalls calls) {
         List<AbstractInsnNode> places = LineEntries.of(method, line);
         // The variables in scope are read off before anything is inserted: inserting moves positions.
         List<List<LocalVariableNode>> visible = new ArrayList<>();
         for (AbstractInsnNode place : places) {
             visible.add(localsInScope(method, place));
         }
+        int call = calls == null || places.isEmpty() ? -1 : calls.variable(method);
+        String mark = (method.name.startsWith("lambda$") ? "L" : "") + (call >= 0 && calls.begins(method, line) ? "N" : "");
         for (int i = 0; i < places.size(); i++) {
-            method.instructions.insertBefore(places.get(i), reportingCode(probe, line, visible.get(i), method.name.startsWith("lambda$")));
+            method.instructions.insertBefore(places.get(i), reportingCode(probe, line, visible.get(i), mark, call));
         }
         if (!places.isEmpty()) {
             probe.placedIn(method.name, LineEntries.range(method));
@@ -331,10 +342,10 @@ final class ProbeTransformer implements ClassFileTransformer {
         return variable.startsWith("$i$") || variable.endsWith("$iv");
     }
 
-    private static InsnList reportingCode(Probe probe, int line, List<LocalVariableNode> locals, boolean inLambda) {
+    private static InsnList reportingCode(Probe probe, int line, List<LocalVariableNode> locals, String mark, int call) {
         InsnList code = new InsnList();
         // The line travels with the id, so a hit can say where it really happened.
-        code.add(new LdcInsnNode(probe.id + "@" + line + (inLambda ? "L" : "")));
+        code.add(new LdcInsnNode(probe.id + "@" + line + mark));
 
         code.add(pushInt(locals.size()));
         code.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/String"));
@@ -357,7 +368,10 @@ final class ProbeTransformer implements ClassFileTransformer {
             code.add(new InsnNode(Opcodes.AASTORE));
         }
 
-        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, RUNTIME, "hit", HIT_DESCRIPTOR, false));
+        if (call >= 0) {
+            code.add(new VarInsnNode(Opcodes.ALOAD, call));
+        }
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, RUNTIME, "hit", call >= 0 ? HIT_IN_CALL_DESCRIPTOR : HIT_DESCRIPTOR, false));
         return code;
     }
 
