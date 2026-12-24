@@ -33,6 +33,8 @@ public final class Probe {
     volatile boolean internal;
     /** Set for the lines of a method that a trace records for one request; the hits go to that request, not to the server. */
     volatile boolean trace;
+    /** Stands for the code the probe is placed on, see {@link CodeMark}. Empty until it is placed. */
+    volatile String code = "";
 
     private final AtomicInteger hits = new AtomicInteger();
     private final AtomicInteger skipped = new AtomicInteger();

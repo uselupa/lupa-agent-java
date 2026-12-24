@@ -138,8 +138,7 @@ final class ServerLink implements Runnable {
                 }
             } catch (Throwable failure) {
                 if (connected || !complained) {
-                    System.err.println("[lupa] " + (connected ? "lost the server" : "cannot reach the server")
-                            + ", will keep trying: " + failure.getMessage());
+                    System.err.println("[lupa] " + trouble(failure, connected));
                 }
                 connected = false;
                 complained = true;
@@ -152,6 +151,29 @@ final class ServerLink implements Runnable {
         }
     }
 
+    /** The server is there and refuses the agent key. */
+    private static final class WrongKey extends Exception {
+        private static final long serialVersionUID = 1L;
+    }
+
+    /** One line for people about why the server cannot be used. The program itself goes on either way. */
+    String trouble(Throwable failure, boolean wasConnected) {
+        String server = syncUrl.substring(0, syncUrl.length() - "/agent/sync".length());
+        if (failure instanceof WrongKey) {
+            return "the server at " + server + " does not accept this agent key. The right one is in the server's output and in the file agent-key"
+                    + " of its data folder. Trying again every two seconds";
+        }
+        if (failure instanceof java.net.MalformedURLException) {
+            return "'" + server + "' is not a server address: it has to begin with http:// or https://, as in http://127.0.0.1:7400";
+        }
+        if (failure instanceof java.net.UnknownHostException) {
+            return "there is no machine called " + failure.getMessage() + " (server address " + server + "). Trying again every two seconds";
+        }
+        return (wasConnected ? "lost the server at " + server + "." : failure instanceof java.net.ConnectException
+                ? "nothing answers at " + server + ". Is the Lupa server running there?" : "cannot reach the server at " + server + ".")
+                + " Trying again every two seconds (" + failure.getMessage() + ")";
+    }
+
     private void sync() throws Exception {
         Map<String, String> serverByLocalId = new HashMap<>();
         List<Object> probes = new ArrayList<>();
@@ -160,7 +182,7 @@ final class ServerLink implements Runnable {
             Probe probe = registry.get(entry.getValue());
             probes.add(probe == null
                     ? Json.object("id", entry.getKey(), "status", "EXPIRED", "hits", 0, "note", "removed on the agent")
-                    : Json.object("id", entry.getKey(), "status", probe.status().name(), "hits", probe.hits(), "note", probe.note()));
+                    : Json.object("id", entry.getKey(), "status", probe.status().name(), "hits", probe.hits(), "note", probe.note(), "code", probe.code));
         }
         for (Map.Entry<String, String> entry : refusedByServerId.entrySet()) {
             probes.add(Json.object("id", entry.getKey(), "status", "FAILED", "hits", 0, "note", entry.getValue()));
@@ -307,6 +329,9 @@ final class ServerLink implements Runnable {
             out.write(body.getBytes(StandardCharsets.UTF_8));
         }
         int status = connection.getResponseCode();
+        if (status == 401) {
+            throw new WrongKey();
+        }
         if (status != 200) {
             throw new IllegalStateException("the server answered " + status);
         }

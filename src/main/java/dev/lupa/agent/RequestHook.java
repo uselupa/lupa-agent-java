@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class RequestHook {
 
+    private static final int MAX_STACK = 6000;
     private static final int MAX_WAITING = 5000;
     private static final int MAX_HEADERS = 30;
     static volatile int slowMs = 800;
@@ -298,7 +299,7 @@ public final class RequestHook {
                 }
                 record.put("error", failure.getClass().getName());
                 record.put("errorMessage", Masking.scrub(clip(String.valueOf(failure.getMessage()), 500)));
-                record.put("stack", Masking.scrub(clip(stack(failure), 6000)));
+                record.put("stack", Masking.scrub(clip(stack(failure, MAX_STACK), MAX_STACK)));
             }
             if (Boolean.TRUE.equals(DEFERRED.get())) {
                 PENDING.set(record); // the starter's filter adds the bodies and offers it
@@ -520,10 +521,44 @@ public final class RequestHook {
         return out.toString();
     }
 
-    private static String stack(Throwable failure) {
-        StringWriter text = new StringWriter();
-        failure.printStackTrace(new PrintWriter(text));
-        return text.toString();
+    /**
+     * The stack trace as Java prints it. The real cause comes last there, below the long stack of the web container: when the
+     * whole text is over the limit, the frames of every part are cut evenly, so that no cause is lost.
+     */
+    static String stack(Throwable failure, int max) {
+        StringWriter whole = new StringWriter();
+        failure.printStackTrace(new PrintWriter(whole));
+        if (whole.getBuffer().length() <= max) {
+            return whole.toString();
+        }
+        String[] lines = whole.toString().split("\\R");
+        for (int keep = 40; keep > 2; keep--) {
+            StringBuilder text = new StringBuilder();
+            int inPart = 0;
+            int left = 0;
+            for (String line : lines) {
+                boolean frame = line.stripLeading().startsWith("at ");
+                if (frame && ++inPart > keep) {
+                    left++;
+                    continue;
+                }
+                if (!frame) {
+                    if (left > 0) {
+                        text.append("\t... ").append(left).append(" frames left out\n");
+                    }
+                    inPart = 0;
+                    left = 0;
+                }
+                text.append(line).append('\n');
+            }
+            if (left > 0) {
+                text.append("\t... ").append(left).append(" frames left out\n");
+            }
+            if (text.length() <= max) {
+                return text.toString();
+            }
+        }
+        return whole.toString();
     }
 
     static String clip(String text, int max) {

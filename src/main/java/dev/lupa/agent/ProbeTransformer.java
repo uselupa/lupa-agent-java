@@ -66,6 +66,11 @@ final class ProbeTransformer implements ClassFileTransformer {
             boolean block = probes.stream().anyMatch(probe -> probe.kind == Probe.Kind.LINE && probe.endLine > probe.line);
             new ClassReader(classfileBuffer).accept(classNode, block ? ClassReader.EXPAND_FRAMES : 0);
 
+            for (Probe probe : probes) {
+                if (probe.kind == Probe.Kind.LINE) { // before any of them has changed the code
+                    probe.code = CodeMark.of(methodsWith(classNode, probe));
+                }
+            }
             boolean changed = false;
             boolean watched = false;
             boolean traced = false;
@@ -235,6 +240,22 @@ final class ProbeTransformer implements ClassFileTransformer {
         code.add(new InsnNode(Opcodes.ATHROW));
         method.tryCatchBlocks.add(new org.objectweb.asm.tree.TryCatchBlockNode(start, end, handler, null));
         return true;
+    }
+
+    /** The methods the probe's lines are in. */
+    private static List<MethodNode> methodsWith(ClassNode classNode, Probe probe) {
+        int first = probe.endLine > probe.line ? probe.line : lineWithCode(classNode, probe.line);
+        int last = Math.max(first, probe.endLine);
+        List<MethodNode> found = new ArrayList<>();
+        for (MethodNode method : classNode.methods) {
+            for (AbstractInsnNode node = method.instructions.getFirst(); node != null; node = node.getNext()) {
+                if (node instanceof LineNumberNode && ((LineNumberNode) node).line >= first && ((LineNumberNode) node).line <= last) {
+                    found.add(method);
+                    break;
+                }
+            }
+        }
+        return found;
     }
 
     /** Puts a report on every line of the block that has code. Returns how many lines got one. */
