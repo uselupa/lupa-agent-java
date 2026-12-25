@@ -24,7 +24,7 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 VERSION=0.42.0
 
 usage() {
-  sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -u/p' "$0" | sed -e '/^set -u/d' -e 's/^# \{0,1\}//'
   echo
   echo "Options for run, each also read from the environment:"
   echo "  --server URL   address of the Lupa server            LUPA_SERVER"
@@ -32,6 +32,18 @@ usage() {
   echo "  --key KEY      the agent key the server printed       LUPA_AGENT_KEY"
   echo "  --mask a,b     more variable names to hide            LUPA_MASK"
   echo "  --commit SHA   the commit that is running             LUPA_COMMIT"
+}
+
+# An option at the very end has no value: say so instead of letting the shell complain.
+need() { [ "$2" -ge 2 ] || { echo "lupa: $1 needs a value" >&2; exit 2; }; }
+
+# Asks the server whether it takes this key. Prints ok, wrong, silent (nothing answers) or unknown (no tool to ask with).
+try_key() {
+  if command -v curl >/dev/null 2>&1; then
+    code=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -X POST -H "X-Lupa-Agent-Key: $2" -d '{}' "${1%/}/agent/host" 2>/dev/null)
+  else echo unknown; return; fi
+  # The empty report is refused with 400 only after the key was accepted.
+  case "$code" in 400|200) echo ok ;; 401) echo wrong ;; 000|"") echo silent ;; *) echo other ;; esac
 }
 
 CONFIG=${LUPA_CONFIG:-$HOME/.lupa/config}
@@ -42,16 +54,22 @@ case "${1:-}" in
     L_SERVER=; L_KEY=
     while [ $# -gt 0 ]; do
       case "$1" in
-        --server) L_SERVER=${2:-}; shift 2 ;;
-        --key) L_KEY=${2:-}; shift 2 ;;
+        --server) need "$1" $#; L_SERVER=${2:-}; shift 2 ;;
+        --key) need "$1" $#; L_KEY=${2:-}; shift 2 ;;
         *) echo "lupa: unknown option '$1' (use: lupa login --server URL --key KEY)" >&2; exit 2 ;;
       esac
     done
     [ -n "$L_SERVER" ] && [ -n "$L_KEY" ] || { echo "lupa: give both --server and --key" >&2; exit 2; }
     case "$L_SERVER" in http://?*|https://?*) ;; *) echo "lupa: the server address has to begin with http:// or https://, as in http://127.0.0.1:7400" >&2; exit 2 ;; esac
     case "$L_SERVER$L_KEY" in *[\ ,\"\'\$\`\;\&\|\<\>]*) echo "lupa: the server and the key cannot contain spaces or special characters" >&2; exit 2 ;; esac
+    answer=$(try_key "$L_SERVER" "$L_KEY")
+    [ "$answer" != wrong ] || { echo "lupa: the server at $L_SERVER does not accept this key, so nothing was saved. The right one is in the server's output and in the file agent-key of its data folder." >&2; exit 1; }
     mkdir -p "$(dirname "$CONFIG")" && ( umask 077; printf 'server=%s\nkey=%s\n' "$L_SERVER" "$L_KEY" > "$CONFIG" ) || { echo "lupa: could not write $CONFIG" >&2; exit 1; }
     chmod 600 "$CONFIG" 2>/dev/null
+    case "$answer" in
+      silent) echo "lupa: nothing answers at $L_SERVER right now, so the key could not be checked." >&2 ;;
+      other) echo "lupa: what answers at $L_SERVER does not look like a Lupa server, so the key could not be checked." >&2 ;;
+    esac
     echo "lupa: saved to $CONFIG. Now start a program with: lupa run <your usual command>"; exit 0 ;;
   agent)
     # The agent for this whole machine: it finds the programs running here and shows them in the
@@ -65,8 +83,8 @@ case "${1:-}" in
     fi
     while [ $# -gt 0 ]; do
       case "$1" in
-        --server) SERVER=${2:-}; shift 2 ;;
-        --key) KEY=${2:-}; shift 2 ;;
+        --server) need "$1" $#; SERVER=${2:-}; shift 2 ;;
+        --key) need "$1" $#; KEY=${2:-}; shift 2 ;;
         *) echo "lupa: unknown option '$1' (use: lupa agent --server URL --key KEY)" >&2; exit 2 ;;
       esac
     done
@@ -87,11 +105,11 @@ fi
 SERVER=${LUPA_SERVER:-$SAVED_SERVER}; APP=${LUPA_APP:-}; KEY=${LUPA_AGENT_KEY:-$SAVED_KEY}; MASK=${LUPA_MASK:-}; COMMIT=${LUPA_COMMIT:-}
 while [ $# -gt 0 ]; do
   case "$1" in
-    --server) SERVER=${2:-}; shift 2 ;;
-    --app) APP=${2:-}; shift 2 ;;
-    --key) KEY=${2:-}; shift 2 ;;
-    --mask) MASK=${2:-}; shift 2 ;;
-    --commit) COMMIT=${2:-}; shift 2 ;;
+    --server) need "$1" $#; SERVER=${2:-}; shift 2 ;;
+    --app) need "$1" $#; APP=${2:-}; shift 2 ;;
+    --key) need "$1" $#; KEY=${2:-}; shift 2 ;;
+    --mask) need "$1" $#; MASK=${2:-}; shift 2 ;;
+    --commit) need "$1" $#; COMMIT=${2:-}; shift 2 ;;
     --) shift; break ;;
     -*) echo "lupa: unknown option '$1'" >&2; exit 2 ;;
     *) break ;;
@@ -100,6 +118,10 @@ done
 if [ $# -eq 0 ]; then
   echo "lupa: nothing to run. Put your usual command after run, for example: lupa run java -jar app.jar" >&2
   exit 2
+fi
+if ! command -v "$1" >/dev/null 2>&1; then
+  echo "lupa: there is no program called '$1' here" >&2
+  exit 127
 fi
 if [ -z "$APP" ]; then
   APP=$(basename "$(pwd)" | tr -c 'A-Za-z0-9._\n-' '-' | sed 's/^-*//')
