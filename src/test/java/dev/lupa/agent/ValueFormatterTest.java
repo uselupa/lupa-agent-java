@@ -128,4 +128,12 @@ class ValueFormatterTest {
         assertEquals("List(size=0)", ValueFormatter.format(java.util.Collections.emptyList()));
         assertEquals("ArrayList(size=1)[1]", ValueFormatter.format(new ArrayList<>(List.of(1))));
     }
+
+    @Test
+    void whatTheJdkKeepsToItselfIsSaidInWords() {
+        assertEquals("Thread(unreadable)", ValueFormatter.format(new Thread()));
+        assertEquals("Optional{value=5}", ValueFormatter.format(java.util.Optional.of(5)));
+        assertEquals("Optional{value=null}", ValueFormatter.format(java.util.Optional.empty()));
+        assertEquals("<unreadable>", ValueFormatter.format(ValueFormatter.Unreadable.INSTANCE));
+    }
 }

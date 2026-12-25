@@ -98,6 +98,12 @@ final class ValueFormatter {
             }
             return '"' + clip(Masking.scrub(value.toString())) + '"';
         }
+        if (value instanceof Unreadable) {
+            return value.toString();
+        }
+        if (value instanceof java.util.Optional) { // a final class of the JDK: asking it runs nothing of the application
+            return "Optional{value=" + format(((java.util.Optional<?>) value).orElse(null), depth) + "}";
+        }
         if (value instanceof Enum) {
             return ((Enum<?>) value).name();
         }
@@ -213,11 +219,17 @@ final class ValueFormatter {
     private static String formatFields(Object value, int depth) {
         StringBuilder text = new StringBuilder(value.getClass().getSimpleName()).append('{');
         int count = 0;
+        boolean closed = value.getClass().getClassLoader() == null; // the JDK keeps the fields of most of its classes to itself
         for (Class<?> type = value.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
             for (Field field : type.getDeclaredFields()) {
                 if (Modifier.isStatic(field.getModifiers()) || field.isSynthetic()) {
                     continue;
                 }
+                Object inside = read(field, value);
+                if (closed && inside == Unreadable.INSTANCE) {
+                    return value.getClass().getSimpleName() + "(unreadable)";
+                }
+                closed = false;
                 if (count == maxFields()) {
                     return text.append(", ... +").append(fieldCount(value) - maxFields()).append(" more}").toString();
                 }
@@ -225,7 +237,7 @@ final class ValueFormatter {
                     text.append(", ");
                 }
                 text.append(field.getName()).append('=').append(Masking.hidden(field.getName())
-                        ? Masking.MASK : format(read(field, value), depth - 1));
+                        ? Masking.MASK : format(inside, depth - 1));
             }
         }
         return text.append('}').toString();
