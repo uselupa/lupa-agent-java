@@ -47,6 +47,9 @@ public final class Probe {
     /** Said while nothing is captured: the watched method was already running when the watch was set. */
     private volatile String alreadyRunning = "";
     private volatile boolean settled;
+    private static final java.util.concurrent.atomic.AtomicLong CREATED = new java.util.concurrent.atomic.AtomicLong();
+    /** Watches in the order they were made. */
+    final long created = CREATED.incrementAndGet();
     private final java.util.Set<Place> methods = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     public Probe(String id, Kind kind, String className, int line, List<ValuePath> paths, Condition condition,

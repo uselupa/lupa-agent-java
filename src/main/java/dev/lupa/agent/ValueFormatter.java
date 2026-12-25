@@ -117,9 +117,18 @@ final class ValueFormatter {
         return formatFields(value, depth);
     }
 
+    /** What a person calls the container: List.of(a, b) is a List, not the "List12" the JDK keeps it in. */
+    private static String containerName(Object container) {
+        String name = container.getClass().getName();
+        if (name.startsWith("java.util.ImmutableCollections$") || name.startsWith("java.util.Collections$")) {
+            return container instanceof Map ? "Map" : container instanceof java.util.Set ? "Set" : container instanceof java.util.List ? "List" : "Collection";
+        }
+        return container.getClass().getSimpleName();
+    }
+
     /** Size and the first few elements. Elements keep the depth of the container, so a list of orders shows their fields. */
     private static String formatContainer(Object container, int depth) {
-        StringBuilder text = new StringBuilder(container.getClass().getSimpleName());
+        StringBuilder text = new StringBuilder(containerName(container));
         try {
             boolean map = container instanceof Map;
             int size = map ? ((Map<?, ?>) container).size() : ((Collection<?>) container).size();

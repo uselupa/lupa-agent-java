@@ -118,4 +118,14 @@ class ValueFormatterTest {
         assertEquals("byte[2]", ValueFormatter.format(new byte[] {104, 105}), "raw bytes may be a key: only their length is shown");
         assertEquals("char[3]", ValueFormatter.format(new char[] {'a', 'b', 'c'}), "a password is often held as characters");
     }
+
+    @Test
+    void containersOfTheJdkHaveTheNameAPersonKnows() {
+        assertEquals("List(size=2)[\"a\", \"b\"]", ValueFormatter.format(List.of("a", "b")));
+        assertEquals("List(size=3)[1, 2, 3]", ValueFormatter.format(List.of(1, 2, 3)));
+        assertEquals("Map(size=1){k=1}", ValueFormatter.format(Map.of("k", 1)));
+        assertEquals("Set(size=1)[1]", ValueFormatter.format(java.util.Set.of(1)));
+        assertEquals("List(size=0)", ValueFormatter.format(java.util.Collections.emptyList()));
+        assertEquals("ArrayList(size=1)[1]", ValueFormatter.format(new ArrayList<>(List.of(1))));
+    }
 }

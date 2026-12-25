@@ -157,6 +157,19 @@ final class ProbeTransformer implements ClassFileTransformer {
                     : new ClassWriter(ClassWriter.COMPUTE_MAXS);
             classNode.accept(writer);
             return writer.toByteArray();
+        } catch (org.objectweb.asm.MethodTooLargeException full) {
+            // Java allows 64 KB of code in one method. Only the newest watch gives way: the ones that fitted before stay.
+            Probe newest = null;
+            for (Probe probe : probes) {
+                if (newest == null || (newest.settled() && !probe.settled())
+                        || (newest.settled() == probe.settled() && probe.created > newest.created)) {
+                    newest = probe;
+                }
+            }
+            newest.status(Probe.Status.FAILED, "the method " + full.getMethodName() + " is too long to watch "
+                    + (newest.kind == Probe.Kind.LINE && newest.endLine > newest.line ? "all these lines" : "this way")
+                    + ": with the watch it would pass the 64 KB of code that Java allows in one method. Watch fewer lines, or lines in a method that it calls");
+            return transform(loader, internalName, classBeingRedefined, protectionDomain, classfileBuffer);
         } catch (Throwable failure) {
             // Never let an instrumentation problem break the host application: keep the original class.
             System.err.println("[lupa] could not instrument " + internalName + ": " + failure);
