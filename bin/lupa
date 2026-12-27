@@ -92,7 +92,7 @@ case "${1:-}" in
     exec java -jar "$HERE/lupa-agent.jar" host --server "$SERVER" --key "$KEY" ;;
   version|--version) echo "lupa agent $VERSION"; exit 0 ;;
   help|--help|-h|"") usage; exit 0 ;;
-  *) echo "lupa: unknown command '$1' (try: lupa agent, or lupa run -- <your command>)" >&2; exit 2 ;;
+  *) echo "lupa: unknown command '$1' (try: lupa help for more information)" >&2; exit 2 ;;
 esac
 
 # What "lupa login" saved is the fallback for anything not given here or in the environment.
