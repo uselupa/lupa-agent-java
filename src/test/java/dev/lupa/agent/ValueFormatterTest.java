@@ -79,6 +79,34 @@ class ValueFormatterTest {
     }
 
     @Test
+    void capturedVariablesAreShownUnderTheirSourceNames() {
+        double v = 3.5;
+        Object rule = new Object() {
+            double apply(double i) {
+                return i * v;
+            }
+        };
+        String text = ValueFormatter.format(rule);
+        assertTrue(text.contains("v=3.5"), text);
+        assertFalse(text.contains("val$v"), text);
+        assertFalse(text.contains("this$0"), text);
+    }
+
+    @Test
+    void capturedSecretsAreMaskedUnderTheirSourceNames() {
+        String password = "hunter2";
+        Object keeper = new Object() {
+            String reveal() {
+                return password;
+            }
+        };
+        String text = ValueFormatter.formatFull(keeper);
+        assertTrue(text.contains("password=***"), text);
+        assertFalse(text.contains("hunter2"), text);
+        assertFalse(text.contains("val$password"), text);
+    }
+
+    @Test
     void applicationCodeIsNeverRun() {
         assertEquals("Explosive{fuse=3}", ValueFormatter.format(new Explosive()));
         String list = ValueFormatter.format(new LoudList());
